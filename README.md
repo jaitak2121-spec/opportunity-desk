@@ -14,10 +14,10 @@ Suggestions use built-in checklists. Enter opportunity deadlines yourself and us
 
 ## Build
 
-Use JDK 17, Gradle 8.9, and the Android 35 SDK. Open this directory in Android Studio, or run:
+Use JDK 17 and the Android 35 SDK. Open this directory in Android Studio, or use the included Gradle wrapper:
 
 ```sh
-gradle :app:assembleDebug :app:lintDebug
+./gradlew :app:assembleDebug :app:lintDebug
 ```
 
 The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. Install it on an Android 8.0 or later device with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
