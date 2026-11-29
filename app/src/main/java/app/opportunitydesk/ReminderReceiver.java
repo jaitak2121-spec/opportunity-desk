@@ -23,6 +23,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
         else {
             update(context, false);
             RadarJob.schedule(context);
+            CalendarFocus.schedule(context);
         }
     }
 

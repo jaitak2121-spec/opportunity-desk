@@ -42,6 +42,15 @@ public final class PlannerSmoke {
         check(AssistantCommand.parse("I missed a session. Replan my week.").kind() == AssistantCommand.Kind.RESCUE, "replan request");
         check(AssistantCommand.targetDraft("Set a weekly target of 300 minutes").equals(
             new AssistantCommand.TargetDraft(true, 300)), "weekly target keeps its full duration");
+        check(AssistantCommand.parse("Hey, bro, start my day").kind() == AssistantCommand.Kind.MORNING, "morning routine");
+        check(AssistantCommand.parse("Start hackathon mode").kind() == AssistantCommand.Kind.FOCUS, "focus routine");
+        check(AssistantCommand.parse("Check calendar conflicts").kind() == AssistantCommand.Kind.CONFLICTS, "conflict review");
+        check(AssistantCommand.resumeProject("Continue my Portfolio.").equals("Portfolio"), "resume command");
+        check(AssistantCommand.resumeNote("Save the next step for Portfolio: Draft an outline").detail().equals("Draft an outline"),
+            "save a resumption note");
+        var replacements = Planner.alternatives(now, start.plusHours(2).toInstant(), 20, busy, Planner.Hours.DEFAULT);
+        check(replacements.size() == 2 && replacements.get(0).equals(start)
+            && !replacements.get(1).isBefore(start.plusMinutes(20)), "distinct checked replacement blocks");
         var week = Progress.period(now.toLocalDate().plusDays(6), now.getZone(), true);
         check(week.start().equals(now.toLocalDate()) && week.contains(week.from()) && !week.contains(week.until()),
             "weekly target starts Monday and excludes the next week");

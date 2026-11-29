@@ -1,0 +1,90 @@
+import AVFoundation
+import Foundation
+
+final class VoiceCapture: @unchecked Sendable {
+    let sampleRate: Int
+    private let lock = NSLock()
+    private var data = Data()
+
+    init(rate: Double) { sampleRate = Int(rate) }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let input = buffer.floatChannelData?[0] else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let count = min(Int(buffer.frameLength), sampleRate * 12 - data.count / MemoryLayout<Float>.size)
+        if count > 0 { data.append(UnsafeBufferPointer(start: input, count: count)) }
+    }
+
+    func samples() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+
+enum OwnerVoice {
+    // ponytail: a fixed CAM++ score is a convenience filter. Device authentication protects sensitive actions.
+    static let threshold = 0.53
+    private static let manager = FileManager.default
+    static var directory: URL {
+        manager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Opportunity Desk/Voice", isDirectory: true)
+    }
+    private static var profileURL: URL { directory.appendingPathComponent("profile-v1.json") }
+    private static var python: URL { directory.appendingPathComponent("runtime/bin/python") }
+    private static var model: URL { directory.appendingPathComponent("model.onnx") }
+
+    static var enabled: Bool { manager.fileExists(atPath: profileURL.path) }
+    static var installed: Bool { manager.isExecutableFile(atPath: python.path) && manager.fileExists(atPath: model.path) }
+
+    static func load() throws -> [[Double]] {
+        try JSONDecoder().decode([[Double]].self, from: Data(contentsOf: profileURL))
+    }
+
+    static func store(_ embeddings: [[Double]]) throws {
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(embeddings).write(to: profileURL, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: profileURL.path)
+    }
+
+    static func remove() throws { try manager.removeItem(at: profileURL) }
+
+    static func embedding(_ audio: VoiceCapture) -> [Double]? {
+        let samples = audio.samples()
+        guard samples.count >= audio.sampleRate * 4 * 2, installed,
+              let helper = Bundle.main.url(forResource: "speaker_embedding", withExtension: "py") else { return nil }
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        process.executableURL = python
+        process.arguments = ["-I", helper.path, model.path, String(audio.sampleRate)]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            try input.fileHandleForWriting.write(contentsOf: samples)
+            try input.fileHandleForWriting.close()
+            let reply = try output.fileHandleForReading.readToEnd() ?? Data()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, reply.count <= 16_384 else { return nil }
+            return try JSONDecoder().decode([Double].self, from: reply)
+        } catch {
+            try? input.fileHandleForWriting.close()
+            if process.isRunning { process.terminate() }
+            return nil
+        }
+    }
+
+    static func score(_ left: [Double], _ right: [Double]) -> Double {
+        guard !left.isEmpty, left.count == right.count else { return 0 }
+        let norm = sqrt(left.reduce(0) { $0 + $1 * $1 } * right.reduce(0) { $0 + $1 * $1 })
+        guard norm > 0 && norm.isFinite else { return 0 }
+        return zip(left, right).reduce(0) { $0 + $1.0 * $1.1 } / norm
+    }
+
+    static func matches(_ sample: [Double], profile: [[Double]]) -> Bool {
+        profile.count == 3 && profile.filter { score($0, sample) >= threshold }.count >= 2
+    }
+}

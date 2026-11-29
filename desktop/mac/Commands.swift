@@ -1,7 +1,8 @@
 import Foundation
 
 enum DeskCommand: Equatable {
-    case stop, help, time, date, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
+    case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
+    case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
 
     static func parse(_ input: String) -> Self {
@@ -17,6 +18,13 @@ enum DeskCommand: Equatable {
         case "", "help", "what can you do", "show commands": return .help
         case "what time is it", "tell me the time", "time": return .time
         case "what is today", "what's the date", "what is the date", "date": return .date
+        case "start my day", "morning brief", "morning briefing": return .morning
+        case "start focus", "start focus session", "start focus mode": return .focus(false)
+        case "start hackathon mode": return .focus(true)
+        case "confirm focus", "start that focus session": return .confirmFocus
+        case "finish focus", "end focus", "finish focus session": return .finishFocus
+        case "retry focus log": return .retryLog
+        case "open project link": return .openProject
         case "plan my day", "plan today", "what should i do today", "daily brief", "daily briefing",
              "what's on my schedule today", "what is on my schedule today", "what's on my calendar today",
              "find time to focus": return .today
@@ -28,6 +36,10 @@ enum DeskCommand: Equatable {
         case "confirm shortcut": return .confirmShortcut
         case "cancel", "cancel shortcut", "never mind": return .cancel
         default: break
+        }
+        for prefix in ["continue my ", "continue "] where lower.hasPrefix(prefix) {
+            let name = String(lower.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { return .resume(name) }
         }
         for prefix in ["remember this", "save a note", "take a note"] where lower.hasPrefix(prefix + " ") || lower.hasPrefix(prefix + ":") {
             let note = rest(prefix).trimmingCharacters(in: CharacterSet(charactersIn: " :,"))

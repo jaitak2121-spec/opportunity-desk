@@ -10,6 +10,9 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
+- Say **“Start my day”** or tap it on Today for your next busy calendar block, nearest deadline, focus progress, and a suggested prep session. Say **“Start focus”** or **“Start hackathon mode”**, then **“Confirm focus”** to start a timer.
+- Enable **Calendar conflict alerts** on Today to get Android notifications for upcoming tracked blocks that collide with calendar events. Android controls when background checks run. **Review replacement times** proposes up to two available slots, with an option to shorten the session before saving. Existing Calendar events are edited in your calendar app.
+- Say **“Save the next step for Portfolio: Draft the case study”** or use **Save where I left off** on a goal or opportunity. The editor accepts a project link. After sharing the plan, say **“Continue my portfolio”** on either device to bring back that step.
 - Share a link to **Opportunity Desk** from Android's Share menu. Save separate registration, event, and submission dates, with optional times and time zones.
 - Open **Today** for a prep step sized to your available time and energy. Run a timer, log the time, and mark a step complete. Completed sessions refine future estimates for the same task type.
 - Tap **Plan my day** on Today or say **“What should I do today?”**. Desk Assistant uses your committed opportunities, weekly goal, energy check-in, and available hours to suggest focus blocks. Allow calendar access to check for conflicts. Review each block in your calendar app before saving it.
@@ -50,9 +53,15 @@ Refresh and update are explicit actions. Imports keep the newer version of each 
 
 1. Extract the Mac ZIP and move **Desk Assistant.app** to Applications. Open it and choose **Voice setup → Test my voice**. macOS will ask for microphone and speech recognition permissions. Choose the English locale that understands you and add names or phrases if needed. The app prefers on-device speech. Apple’s online recognizer is optional.
 2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
-3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant runs only an exact match on that list.
+3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant checks the allowed list and asks for macOS device authentication before running it. [Apple Local Authentication](https://developer.apple.com/documentation/localauthentication/lapolicy/deviceownerauthentication)
 
 Say **“Plan my day”** or click the button in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Grant Calendar access when prompted. When a shared plan is attached, the brief also reads upcoming prep from the file and considers its tracked blocks when looking for free time.
+
+**Start my day** adds weekly target progress and flags conflicts. In **Voice setup → Focus routine**, optionally choose a project folder and one approved Shortcut. Say **“Start focus”** or **“Start hackathon mode,”** then **“Confirm focus.”** Desk Assistant brings up the next step, starts a 25-minute timer, and opens the configured project folder. A configured Shortcut requires device authentication. Say **“Finish focus”** to stop and log early. With a writable attached handoff, logged time counts toward the shared target after refresh on Android. If the file is unavailable, say **“Retry focus log”** after restoring access.
+
+### Match your voice on Mac
+
+Run **Install Voice Matching.command** from the Mac download. It requires Python 3.9–3.14 and downloads the local model and its runtime. Then choose **Voice setup → Owner voice → Enroll voice**, authenticate, and say three full sentences. With enrollment active, spoken commands are checked on the Mac and require an on-device speech language. The app stores the three voice embeddings locally. Audio is processed in memory. Voice matching can make mistakes and can be fooled by recordings. Shortcuts still require device authentication. You can remove the profile from **Owner voice** after authenticating. [Sherpa-ONNX speaker identification](https://k2-fsa.github.io/sherpa/onnx/speaker-identification/) · [CAM++ model source](https://github.com/modelscope/3D-Speaker)
 
 ### Set up “Hey, bro”
 

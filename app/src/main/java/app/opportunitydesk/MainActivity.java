@@ -67,6 +67,13 @@ public final class MainActivity extends Activity {
     private java.util.function.Consumer<String> phoneSpeechResult;
     private boolean phoneSpeechTest;
     private Runnable interruptSpeech;
+    private boolean watchingCalendar;
+    private final android.database.ContentObserver calendarObserver = new android.database.ContentObserver(
+        new android.os.Handler(android.os.Looper.getMainLooper())) {
+        @Override public void onChange(boolean selfChange) {
+            if (tab == 0) render();
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -83,6 +90,7 @@ public final class MainActivity extends Activity {
         save("opportunities", opportunities);
         save("goals", goals);
         RadarJob.schedule(this);
+        CalendarFocus.schedule(this);
         tab = state == null ? 0 : state.getInt("tab");
         freeMinutes = state == null ? 30 : state.getInt("minutes", 30);
         handoffMood = state != null && state.getBoolean("handoffMood");
@@ -113,11 +121,51 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         if (interruptSpeech != null) interruptSpeech.run();
         voice.stop();
+        if (watchingCalendar) {
+            getContentResolver().unregisterContentObserver(calendarObserver);
+            watchingCalendar = false;
+        }
         super.onStop();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        watchCalendar();
+        if (tab == 0) render();
+    }
+
+    private void watchCalendar() {
+        if (watchingCalendar || checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return;
+        try {
+            getContentResolver().registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver);
+            watchingCalendar = true;
+        } catch (SecurityException ignored) {
+            // Opening Today still checks the calendar whenever access is available.
+        }
+    }
+
+    private void setCalendarAlerts(boolean enabled) {
+        if (enabled && checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            afterCalendarPermission = () -> setCalendarAlerts(true);
+            requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
+            return;
+        }
+        if (enabled && android.os.Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4);
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit().putBoolean("focusAlerts", enabled).apply();
+        CalendarFocus.schedule(this);
+        render();
+    }
+
     private void handleLaunch(Intent intent) {
-        if (ReminderReceiver.OPEN.equals(intent.getAction())) {
+        if (CalendarFocus.OPEN.equals(intent.getAction())) {
+            tab = 0;
+            render();
+            showCalendarConflicts();
+        } else if (ReminderReceiver.OPEN.equals(intent.getAction())) {
             opportunities.stream().filter(item -> item.optString("id").equals(intent.getStringExtra("id")))
                 .findFirst().ifPresent(this::opportunityDetails);
         } else openShare(intent);
@@ -203,9 +251,20 @@ public final class MainActivity extends Activity {
 
     private void showToday() {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
-        addButton(page, "Plan my day", true, this::showDailyPlan);
+        addButton(page, "Start my day", true, this::showMorning);
+        addButton(page, "Plan my day", false, this::showDailyPlan);
+        boolean alerting = getPreferences(MODE_PRIVATE).getBoolean("focusAlerts", false);
+        addButton(page, alerting ? "Turn off calendar conflict alerts" : "Enable calendar conflict alerts", false,
+            () -> setCalendarAlerts(!alerting));
         addButton(page, "Targets and progress", false, this::showTargets);
         if (!focus.isEmpty()) addButton(page, "Tracked focus blocks", false, this::showFocusBlocks);
+        var conflicts = calendarConflicts(ZonedDateTime.now());
+        if (!conflicts.isEmpty()) {
+            var warning = card(page, MINT);
+            addText(warning, conflicts.size() + (conflicts.size() == 1 ? " focus block overlaps your calendar."
+                : " focus blocks overlap your calendar."), 16, INK, true);
+            addButton(warning, "Review replacement times", false, this::showCalendarConflicts);
+        }
         addButton(page, "Talk to Desk Assistant", false, () -> showAssistant("", false));
         addButton(page, "Voice setup", false, this::showVoiceSetup);
         addButton(page, "Plan the next 7 days", false, this::showWeek);
@@ -810,6 +869,10 @@ public final class MainActivity extends Activity {
         }
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(entry.optString("title"))
             .setView(scroll(content)).setNegativeButton("Close", null).create();
+        addButton(content, "Save where I left off", false, () -> {
+            dialog.dismiss();
+            editResume(entry, "", "opportunities");
+        });
         if (done < steps.size()) {
             var next = nextStep(entry);
             var suggested = Planner.fit(next, freeMinutes, energyToday());
@@ -881,7 +944,73 @@ public final class MainActivity extends Activity {
                 render();
             });
             addButton(card, "Edit plan", false, () -> goalForm(goal));
+            addButton(card, "Save where I left off", false, () -> editResume(goal, "", "goals"));
         }
+    }
+
+    private record ResumeProject(JSONObject row, String collection) {}
+
+    private ResumeProject findProject(String name) {
+        var candidates = new ArrayList<ResumeProject>();
+        for (var row : opportunities) if (active(row)) candidates.add(new ResumeProject(row, "opportunities"));
+        for (var row : goals) candidates.add(new ResumeProject(row, "goals"));
+        var exact = candidates.stream().filter(item -> item.row().optString("title").equalsIgnoreCase(name))
+            .collect(java.util.stream.Collectors.toList());
+        if (exact.size() == 1) return exact.get(0);
+        if (!exact.isEmpty()) return null;
+        String query = name.toLowerCase(java.util.Locale.ROOT);
+        var partial = candidates.stream().filter(item -> item.row().optString("title").toLowerCase(java.util.Locale.ROOT).contains(query))
+            .collect(java.util.stream.Collectors.toList());
+        return partial.size() == 1 ? partial.get(0) : null;
+    }
+
+    private static boolean validProjectLink(String link) {
+        var uri = Uri.parse(link);
+        return ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+            && uri.getHost() != null && uri.getUserInfo() == null;
+    }
+
+    private void editResume(JSONObject row, String detail, String collection) {
+        var form = dialogBody();
+        addText(form, row.optString("title"), 16, INK, true);
+        var match = URL.matcher(detail);
+        String captured = match.find() ? match.group().replaceFirst("[).,;!?]+$", "") : "";
+        var step = field(form, "Next step", detail.isEmpty() ? row.optString("resumeStep") : detail.replace(captured, "").trim());
+        var link = field(form, "Project link (optional)", captured.isEmpty() ? row.optString("resumeLink") : captured);
+        var dialog = formDialog("Save where I left off", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (!required(step)) return;
+            String url = value(link);
+            if (!url.isEmpty() && !validProjectLink(url)) {
+                link.setError("Enter a web link.");
+                return;
+            }
+            put(row, "resumeStep", value(step));
+            put(row, "resumeLink", url);
+            DeskData.touch(row);
+            save(collection, collection.equals("goals") ? goals : opportunities);
+            dialog.dismiss();
+            render();
+        });
+    }
+
+    private AssistantReply resumeReply(ResumeProject project, boolean editing, String detail) {
+        if (project == null) return new AssistantReply("Use the exact title of a saved goal or active opportunity.", null, null);
+        var row = project.row();
+        String title = row.optString("title");
+        if (editing) return new AssistantReply("Review the next step for " + title + ".", "Review next step",
+            () -> editResume(row, detail, project.collection()));
+        boolean goal = project.collection().equals("goals");
+        String step = row.optString("resumeStep");
+        if (step.isEmpty()) {
+            step = goal ? row.optString("week") : completed(row) < Planner.steps(row.optString("type")).size()
+                ? nextStep(row).label() : "Your prep checklist is complete.";
+        }
+        String link = row.optString("resumeLink", row.optString("link"));
+        if (validProjectLink(link)) return new AssistantReply(title + ". " + step, "Open project link",
+            () -> launch(new Intent(Intent.ACTION_VIEW, Uri.parse(link))));
+        return new AssistantReply(title + ". " + step, goal ? "Open goal" : "Open prep checklist",
+            () -> { if (goal) goalForm(row); else opportunityDetails(row); });
     }
 
     private void goalForm(JSONObject existing) {
@@ -1036,30 +1165,8 @@ public final class MainActivity extends Activity {
     }
 
     private List<Planner.Busy> calendarBusy(ZonedDateTime now) {
-        List<Planner.Busy> busy = new ArrayList<>();
-        Uri.Builder range = CalendarContract.Instances.CONTENT_URI.buildUpon();
-        range.appendPath(Long.toString(now.toInstant().toEpochMilli()));
-        range.appendPath(Long.toString(now.plusDays(7).toInstant().toEpochMilli()));
-        try (var events = getContentResolver().query(range.build(), new String[]{
-            CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Events.ALL_DAY
-        }, CalendarContract.Events.AVAILABILITY + " != ? AND " + CalendarContract.Calendars.VISIBLE + " = 1 AND ("
-            + CalendarContract.Events.STATUS + " IS NULL OR " + CalendarContract.Events.STATUS + " != ?)",
-            new String[]{Integer.toString(CalendarContract.Events.AVAILABILITY_FREE),
-                Integer.toString(CalendarContract.Events.STATUS_CANCELED)}, null)) {
-            if (events == null) throw new IllegalStateException("Calendar provider unavailable");
-            while (events.moveToNext()) {
-                Instant start = Instant.ofEpochMilli(events.getLong(0));
-                Instant end = Instant.ofEpochMilli(events.getLong(1));
-                if (events.getInt(2) == 1) {
-                    start = start.atZone(java.time.ZoneOffset.UTC).toLocalDate().atStartOfDay(now.getZone()).toInstant();
-                    end = end.atZone(java.time.ZoneOffset.UTC).toLocalDate().atStartOfDay(now.getZone()).toInstant();
-                }
-                busy.add(new Planner.Busy(start, end));
-            }
-        } catch (RuntimeException error) {
-            return null;
-        }
-        return busy;
+        var slots = CalendarFocus.calendarSlots(this, now);
+        return slots == null ? null : slots.stream().map(CalendarFocus.CalendarSlot::time).collect(java.util.stream.Collectors.toList());
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] result) {
@@ -1074,10 +1181,17 @@ public final class MainActivity extends Activity {
             if (result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) setReminders(true);
             return;
         }
+        if (requestCode == 4) {
+            if (result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) setCalendarAlerts(true);
+            return;
+        }
         if (requestCode != 1) return;
         Runnable pending = afterCalendarPermission;
         afterCalendarPermission = null;
-        if (pending != null && result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) pending.run();
+        if (result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) {
+            watchCalendar();
+            if (pending != null) pending.run();
+        }
     }
 
     private void insertBlock(String title, Planner.Step step, ZonedDateTime start) {
@@ -1444,6 +1558,89 @@ public final class MainActivity extends Activity {
     }
 
     private record FocusDraft(Planner.Request request, ZonedDateTime start, String existingId) {}
+
+    private String morningBrief(ZonedDateTime now) {
+        var week = Progress.period(now.toLocalDate(), now.getZone(), true);
+        var detail = new StringBuilder(deadlineReply(now).answer()).append("\nThis week, ").append(progressSummary(week));
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+            var entries = calendarBusy(now);
+            if (entries != null) {
+                entries.stream().map(row -> row.start().atZone(now.getZone()))
+                    .filter(start -> !start.isBefore(now) && start.toLocalDate().equals(now.toLocalDate())
+                        && !start.toLocalTime().equals(LocalTime.MIDNIGHT)).min(ZonedDateTime::compareTo)
+                    .ifPresent(start -> detail.append("\nYour next busy calendar block begins at ")
+                        .append(start.format(DateTimeFormatter.ofPattern("h:mm a"))).append("."));
+            }
+        }
+        var slot = firstFocus(false);
+        if (slot != null) detail.append("\n").append(focusLabel(slot));
+        var overlaps = calendarConflicts(now);
+        if (!overlaps.isEmpty()) detail.append("\nReview ").append(overlaps.size()).append(" calendar conflicts in your focus plan.");
+        return detail.toString();
+    }
+
+    private void showMorning() {
+        var now = ZonedDateTime.now();
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Start my day").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        addText(content, morningBrief(now), 16, INK, false);
+        var prep = suggestPrep(AssistantCommand.parse("I have thirty minutes"));
+        addText(content, prep.answer(), 15, MUTED, false);
+        if (prep.action() != null) addButton(content, prep.actionLabel(), true, () -> { dialog.dismiss(); prep.action().run(); });
+        addCalendarAccess(content, dialog, this::showMorning);
+        if (!calendarConflicts(now).isEmpty()) addButton(content, "Review conflicts", false, () -> {
+            dialog.dismiss();
+            showCalendarConflicts();
+        });
+        addButton(content, "Open today’s plan", false, () -> { dialog.dismiss(); showDailyPlan(); });
+        dialog.show();
+    }
+
+    private List<JSONObject> calendarConflicts(ZonedDateTime now) {
+        return CalendarFocus.conflicts(this, now, focus, activeSession().optString("focusId"));
+    }
+
+    private void showCalendarConflicts() {
+        var now = ZonedDateTime.now();
+        var conflicts = calendarConflicts(now);
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Calendar conflicts").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        if (conflicts.isEmpty()) {
+            addText(content, "No overlaps found in your upcoming tracked focus blocks.", 16, INK, false);
+            addCalendarAccess(content, dialog, this::showCalendarConflicts);
+        }
+        for (var row : conflicts) {
+            var request = focusRequest(row);
+            String id = row.optString("id");
+            var card = card(content, Color.WHITE);
+            addText(card, request.title() + "\n" + request.step().label() + "\n" + formatSlot(
+                Instant.ofEpochMilli(row.optLong("start")).atZone(now.getZone())), 16, INK, true);
+            var busy = focusBusy(now, id);
+            var replacements = busy == null ? java.util.Collections.<ZonedDateTime>emptyList()
+                : Planner.alternatives(now, request.cutoff(), request.step().minutes(), busy, planningHours());
+            if (replacements.isEmpty()) addText(card, "No replacement of this length fits before the cutoff.", 15, MUTED, false);
+            for (var replacement : replacements) {
+                addButton(card, "Review " + formatSlot(replacement), false, () -> {
+                    dialog.dismiss();
+                    showFocusDraft(new FocusDraft(request, replacement, id), this::showCalendarConflicts);
+                });
+            }
+            if (busy != null && request.step().minutes() > 15) addButton(card, "Find a shorter block", false, () -> {
+                var step = Planner.fit(request.step(), 15, 3);
+                var shorter = new Planner.Request(request.id(), request.title(), step, request.cutoff());
+                var slot = Planner.firstSlotBefore(ZonedDateTime.now(), shorter.cutoff(), step.minutes(), busy, planningHours());
+                if (slot == null) {
+                    Toast.makeText(this, "No shorter block fits before the cutoff.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                dialog.dismiss();
+                showFocusDraft(new FocusDraft(shorter, slot, id), this::showCalendarConflicts);
+            });
+        }
+        dialog.show();
+    }
 
     private FocusDraft firstFocus(boolean weekly) {
         var now = ZonedDateTime.now();
@@ -2024,6 +2221,8 @@ public final class MainActivity extends Activity {
         ResearchClient.Answer lastResearch;
         FocusDraft lastFocus;
         FocusDraft pendingFocus;
+        Runnable pendingFocusStart;
+        long focusStartUntil;
         LocalDate protectedDate;
         boolean protect;
         String captureLink = getPreferences(MODE_PRIVATE).getString("inboxLink", "");
@@ -2175,6 +2374,26 @@ public final class MainActivity extends Activity {
                 failed("Please shorten this request.");
                 return;
             }
+            if (AssistantCommand.normalized(prompt).matches("confirm focus|start that focus session")) {
+                Runnable action = pendingFocusStart;
+                pendingFocusStart = null;
+                if (action != null && android.os.SystemClock.elapsedRealtime() < focusStartUntil) {
+                    dialog.dismiss();
+                    action.run();
+                } else turn(new AssistantReply("Say start focus to prepare a session first.", null, null), spoken);
+                return;
+            }
+            pendingFocusStart = null;
+            var resume = AssistantCommand.resumeNote(prompt);
+            String project = AssistantCommand.resumeProject(prompt);
+            if (resume != null) {
+                turn(resumeReply(findProject(resume.project()), true, resume.detail()), spoken);
+                return;
+            }
+            if (!project.isEmpty() && !project.equalsIgnoreCase("listening")) {
+                turn(resumeReply(findProject(project), false, ""), spoken);
+                return;
+            }
             if (planningTurn(prompt, spoken) || captureTurn(prompt, spoken)) return;
             boolean previous = AssistantCommand.savePrevious(prompt);
             String note = previous ? lastText : AssistantCommand.noteText(prompt);
@@ -2227,7 +2446,21 @@ public final class MainActivity extends Activity {
                     if (command.kind() == AssistantCommand.Kind.TODAY || command.kind() == AssistantCommand.Kind.WEEK) {
                         lastFocus = firstFocus(command.kind() == AssistantCommand.Kind.WEEK);
                     }
+                    if (command.kind() == AssistantCommand.Kind.CONFLICTS) {
+                        var conflicts = calendarConflicts(ZonedDateTime.now());
+                        if (!conflicts.isEmpty()) {
+                            var row = conflicts.get(0);
+                            lastFocus = new FocusDraft(focusRequest(row), Instant.ofEpochMilli(row.optLong("start"))
+                                .atZone(ZoneId.systemDefault()), row.optString("id"));
+                        }
+                    }
                     AssistantReply reply = assistantReply(prompt);
+                    if (command.kind() == AssistantCommand.Kind.FOCUS && "Start prep session".equals(reply.actionLabel())) {
+                        pendingFocusStart = reply.action();
+                        focusStartUntil = android.os.SystemClock.elapsedRealtime() + 60_000;
+                        reply = new AssistantReply(reply.answer() + " Say confirm focus to start the timer.",
+                            reply.actionLabel(), reply.action());
+                    }
                     lastText = reply.answer();
                     showAssistantReply(answer, dialog, reply, false);
                     announce(reply.answer(), spoken);
@@ -2656,7 +2889,10 @@ public final class MainActivity extends Activity {
         var command = AssistantCommand.parse(prompt);
         ZonedDateTime now = ZonedDateTime.now();
         return switch (command.kind()) {
+            case MORNING -> new AssistantReply(morningBrief(now), "Open morning briefing", this::showMorning);
             case TODAY -> dailyReply(now);
+            case FOCUS -> suggestPrep(command, AssistantCommand.normalized(prompt).contains("hackathon"));
+            case CONFLICTS -> new AssistantReply("I can check your upcoming tracked blocks against Calendar.", "Review conflicts", this::showCalendarConflicts);
             case NEXT -> suggestPrep(command);
             case COMPARE -> {
                 var items = activeOpportunities();
@@ -2753,9 +2989,18 @@ public final class MainActivity extends Activity {
     }
 
     private AssistantReply suggestPrep(AssistantCommand command) {
+        return suggestPrep(command, false);
+    }
+
+    private AssistantReply suggestPrep(AssistantCommand command, boolean hackathon) {
         int time = command.minutes() > 0 ? command.minutes() : freeMinutes;
         int energy = command.energy() > 0 ? command.energy() : energyToday();
-        JSONObject opportunity = suggestedOpportunity();
+        JSONObject opportunity = hackathon ? activeOpportunities().stream()
+            .filter(row -> "Hackathon".equals(row.optString("type")) && completed(row) < Planner.steps("Hackathon").size())
+            .filter(row -> cutoff(row) == null || cutoff(row).isAfter(Instant.now()))
+            .min(Comparator.comparing(row -> cutoff(row) == null ? Instant.MAX : cutoff(row))).orElse(null) : suggestedOpportunity();
+        if (hackathon && opportunity == null) return new AssistantReply("Save a hackathon with preparation left, then try again.",
+            "Open opportunities", () -> { tab = 1; render(); });
         boolean goal = opportunity == null;
         JSONObject item = goal ? goals.stream().filter(row -> !row.optBoolean("done")).findFirst().orElse(null) : opportunity;
         if (item == null) return new AssistantReply("Save an opportunity or choose a weekly goal action, and I’ll suggest a prep session.",

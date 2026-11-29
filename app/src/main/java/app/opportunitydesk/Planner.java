@@ -79,6 +79,18 @@ final class Planner {
         return schedule(now, requests, calendar, hours, close);
     }
 
+    static List<ZonedDateTime> alternatives(ZonedDateTime now, Instant cutoff, int minutes, List<Busy> busy, Hours hours) {
+        var occupied = new java.util.ArrayList<>(busy);
+        var slots = new java.util.ArrayList<ZonedDateTime>();
+        for (int i = 0; i < 2; i++) {
+            var start = firstSlotBefore(now, cutoff, minutes, occupied, hours);
+            if (start == null) break;
+            slots.add(start);
+            occupied.add(new Busy(start.toInstant(), start.plusMinutes(minutes).toInstant()));
+        }
+        return slots;
+    }
+
     private static List<Block> schedule(ZonedDateTime now, List<Request> requests, List<Busy> calendar, Hours hours,
                                          Instant horizon) {
         var occupied = new java.util.ArrayList<>(calendar);

@@ -92,7 +92,7 @@ final class Handoff {
             }
         }
         if (collection.equals("focus") && (row.optLong("start") <= 0 || row.optLong("end") <= row.optLong("start")
-            || row.optLong("end") - row.optLong("start") > 120 * 60_000L || row.optString("step").trim().isEmpty())) {
+            || row.optLong("end") - row.optLong("start") > 720 * 60_000L || row.optString("step").trim().isEmpty())) {
             throw new IOException("Invalid focus block.");
         }
         if (collection.equals("opportunities")) {

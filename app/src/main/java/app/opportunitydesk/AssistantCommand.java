@@ -7,7 +7,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
-    enum Kind { TODAY, NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, TARGETS, PREFERENCES, HELP }
+    enum Kind { MORNING, TODAY, FOCUS, CONFLICTS, NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, TARGETS, PREFERENCES, HELP }
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
@@ -18,10 +18,23 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     private static final Pattern DEADLINE_CHANGE = Pattern.compile("^(?:(?:my |the )?(?:(hackathon|internship|scholarship|opportunity) )?)deadline (?:moved to|is now) (.+)$");
     private static final Pattern PROTECTED_DAY = Pattern.compile("^(?:un)?protect (today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$");
     private static final Pattern SET_TARGET = Pattern.compile("^set (?:a |my )?(daily|weekly) (?:focus )?target (?:of |to )?(.+)$");
+    private static final Pattern RESUME = Pattern.compile("(?is)^continue (?:my )?(.+?)\\s*[.!?]*$");
+    private static final Pattern RESUME_NOTE = Pattern.compile("(?is)^(?:save|remember) (?:the )?next step for (.+?):\\s*(.+)$");
 
     record Capture(String type, String detail) {}
     record DeadlineChange(String type, LocalDate date) {}
     record TargetDraft(boolean weekly, int minutes) {}
+    record ResumeNote(String project, String detail) {}
+
+    static String resumeProject(String input) {
+        var match = RESUME.matcher(withoutGreeting(input));
+        return match.matches() ? match.group(1).trim() : "";
+    }
+
+    static ResumeNote resumeNote(String input) {
+        var match = RESUME_NOTE.matcher(withoutGreeting(input));
+        return match.matches() ? new ResumeNote(match.group(1).trim(), match.group(2).trim()) : null;
+    }
 
     static Capture capture(String input) {
         var match = CAPTURE.matcher(withoutGreeting(input));
@@ -98,7 +111,11 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
         int mood = number(MOOD, text);
         int energy = number(ENERGY, text);
         Kind kind;
-        if (text.contains("deadline rescue") || text.contains("missed") && (text.contains("prep") || text.contains("session"))
+        String command = normalized(input);
+        if (command.matches("start my day|morning (?:brief|briefing|routine)")) kind = Kind.MORNING;
+        else if (command.matches("start (?:my )?(?:focus|hackathon)(?: mode| session)?")) kind = Kind.FOCUS;
+        else if (command.matches("(?:check|show|fix)(?: my)? (?:calendar |focus )?conflicts")) kind = Kind.CONFLICTS;
+        else if (text.contains("deadline rescue") || text.contains("missed") && (text.contains("prep") || text.contains("session"))
             || text.contains("rescue my plan") || text.contains("replan my week")) kind = Kind.RESCUE;
         else if (normalized(input).matches("(?:show |how am i doing on )?my (?:daily |weekly |focus )?targets?|(?:show )?(?:my )?target progress")) kind = Kind.TARGETS;
         else if ((text.contains("compare") || text.contains("which") || text.contains("pick"))

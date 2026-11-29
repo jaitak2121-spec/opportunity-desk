@@ -9,12 +9,17 @@ struct DeskPlan: Decodable {
         let submission: String?
         let event: String?
         let completed: Int?
+        let link: String?
+        let resumeStep: String?
+        let resumeLink: String?
     }
 
     struct Goal: Decodable {
         let title: String
         let week: String?
         let done: Bool?
+        let resumeStep: String?
+        let resumeLink: String?
     }
 
     struct Focus: Decodable {
@@ -66,6 +71,88 @@ struct DeskPlan: Decodable {
     }
 
     var openFocus: [Focus] { (focus ?? []).filter { ($0.doneAt ?? 0) == 0 } }
+
+    struct Project {
+        let title: String
+        let step: String
+        let link: URL?
+    }
+
+    func project(named name: String, hackathon: Bool = false) -> Project? {
+        let saved = (opportunities ?? []).filter { $0.state != "Passed" && $0.state != "Finished" }
+        let opportunityProjects = saved.map { item in
+            let checklist = checklists?[item.type ?? "Other"] ?? []
+            let index = item.completed ?? 0
+            let next = checklist.indices.contains(index) ? checklist[index] : "Review the prep checklist."
+            return Project(title: item.title, step: nonempty(item.resumeStep) ?? next,
+                           link: projectLink(nonempty(item.resumeLink) ?? item.link))
+        }
+        if hackathon {
+            return opportunityProjects.enumerated().filter { saved[$0.offset].type == "Hackathon" }
+                .min(by: { (saved[$0.offset].deadline ?? "9999") < (saved[$1.offset].deadline ?? "9999") })?.element
+        }
+        let projects = opportunityProjects + (goals ?? []).map { item in
+            Project(title: item.title, step: nonempty(item.resumeStep) ?? item.week ?? "Review your goal.",
+                    link: projectLink(item.resumeLink))
+        }
+        if name.isEmpty { return projects.first }
+        let exact = projects.filter { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        let partial = projects.filter { $0.title.localizedCaseInsensitiveContains(name) }
+        return partial.count == 1 ? partial[0] : nil
+    }
+
+    private func nonempty(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
+
+    private func projectLink(_ text: String?) -> URL? {
+        guard let text, let parts = URLComponents(string: text),
+              let scheme = parts.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              parts.host != nil, parts.user == nil, parts.password == nil else { return nil }
+        return parts.url
+    }
+
+    struct FocusLog: Codable {
+        let file: URL
+        let id: String
+        let title: String
+        let step: String
+        let start: Date
+        let end: Date
+
+        func write() throws {
+            var coordinationError: NSError?
+            var writeError: Error?
+            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinationError) { url in
+                do { try append(at: url) } catch { writeError = error }
+            }
+            if let failure = writeError ?? coordinationError { throw failure }
+        }
+
+        private func append(at url: URL) throws {
+            let source = try FileHandle(forReadingFrom: url)
+            defer { try? source.close() }
+            let limit = 4 * 1024 * 1024
+            guard let before = try source.read(upToCount: limit + 1), before.count <= limit,
+                  var file = try JSONSerialization.jsonObject(with: before) as? [String: Any],
+                  file["format"] as? String == "opportunity-desk", file["version"] as? Int == 1,
+                  file["sessions"] == nil || file["sessions"] is [[String: Any]] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var rows = file["sessions"] as? [[String: Any]] ?? []
+            guard !rows.contains(where: { $0["id"] as? String == id }) else { return }
+            let stamp = Int64(end.timeIntervalSince1970 * 1000)
+            rows.append(["id": id, "title": title, "step": step, "startedAt": Int64(start.timeIntervalSince1970 * 1000),
+                         "endedAt": stamp, "updatedAt": stamp, "seconds": max(0, Int(end.timeIntervalSince(start))),
+                         "completed": false, "goal": false, "type": "Mac focus"])
+            file["sessions"] = rows
+            let data = try JSONSerialization.data(withJSONObject: file, options: [.sortedKeys])
+            guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
+            guard try Data(contentsOf: url, options: .mappedIfSafe) == before else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            try data.write(to: url, options: .atomic)
+        }
+    }
 
     func nextAction(now: Date, calendar: Calendar) -> String? {
         let nextBlock = openFocus.filter { ($0.interval?.end ?? .distantPast) > now }

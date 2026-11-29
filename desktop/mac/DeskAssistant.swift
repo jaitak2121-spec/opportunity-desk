@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import EventKit
+import LocalAuthentication
 import Speech
 import UniformTypeIdentifiers
 
@@ -28,6 +29,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var voiceTest = false
     private var transcript = ""
     private var pending: (String, Date)?
+    private var ownerContext: LAContext?
+    private var ownerRequest: UUID?
+    private var ownerSamples: [[Double]]?
+    private var voiceCapture: VoiceCapture?
+    private var verification: UUID?
+    private var pendingFocus: (DeskPlan.Project?, Date)?
+    private var projectLink: (URL, Date)?
+    private var focusTimer: Timer?
+    private var focusSession: (id: String, title: String, step: String, start: Date, file: URL?)?
+    private var flushingFocus = false
     private var runningShortcut = false
     private var timers: [Timer] = []
     private var window: NSWindow?
@@ -40,10 +51,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         speaker.delegate = self
         buildWindow()
         showWindow()
+        flushFocusLogs()
         if !settings.bool(forKey: "voiceSetupSeen") {
             settings.set(true, forKey: "voiceSetupSeen")
             showSetup()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if focusSession != nil { finishFocus(announce: false) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -92,7 +108,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         reply.maximumNumberOfLines = 7
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
         let help = NSButton(title: "Commands", target: self, action: #selector(showHelp))
-        let plan = NSButton(title: "Plan my day", target: self, action: #selector(showToday))
+        let plan = NSButton(title: "Start my day", target: self, action: #selector(showToday))
         let attach = NSButton(title: "Attach plan", target: self, action: #selector(attachPlan))
         let buttons = NSStackView(views: [listen, plan, attach, setup, help])
         buttons.spacing = 10
@@ -125,7 +141,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     @objc private func showHelp() {
-        setReply("Try “Plan my day”, “Plan my week”, “Show my prep plan”, “Review my progress”, “Open Calendar”, or “Set a timer for five minutes”. Say “Stop listening” to end.")
+        setReply("Try “Start my day”, “Start focus”, “Start hackathon mode”, “Continue my portfolio”, or “Review my progress”. Say “Stop listening” to end.")
     }
 
     @objc private func attachPlan() {
@@ -166,10 +182,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     @objc private func showToday() {
         guard !requestingPermission else { return }
         stop("Microphone off")
-        showSchedule(week: false)
+        showSchedule(week: false, morning: true)
     }
 
-    private func showSchedule(week: Bool) {
+    private func showSchedule(week: Bool, morning: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
         requestingPermission = true
@@ -192,9 +208,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 let plan = sharedPlan()?.nextAction(now: Date(), calendar: .current)
                 message = "Allow Desk Assistant to access Calendars in System Settings." + (plan.map { "\n" + $0 } ?? "")
             }
-            if spoken && active && NSApp.isActive { say(message) }
-            else if spoken && active { stop("Microphone off · window inactive"); setReply(message) }
-            else { setReply(message) }
+            var brief = message
+            if morning {
+                if let plan = sharedPlan() { brief += "\n" + plan.progress(now: Date(), calendar: .current, weekly: true) }
+                brief += "\nSay “Start focus” to prepare a session."
+            }
+            if spoken && active && NSApp.isActive { say(brief) }
+            else if spoken && active { stop("Microphone off · window inactive"); setReply(brief) }
+            else { setReply(brief) }
         }
     }
 
@@ -231,6 +252,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 summary += " I couldn’t find a 30-minute focus block before 9 PM today."
             }
         }
+        let overlaps = plan?.openFocus.filter { block in
+            guard let interval = block.interval, interval.end > now else { return false }
+            return upcoming.contains { event in
+                event.availability != .free && event.startDate < interval.end && event.endDate > max(now, interval.start)
+                    && !(event.startDate == interval.start && event.endDate == interval.end
+                         && event.title == block.title + " · " + block.step)
+            }
+        }.count ?? 0
+        if overlaps > 0 { summary += "\n\(overlaps) tracked focus blocks overlap Calendar. Review replacement times on Android." }
         if let action = plan?.nextAction(now: now, calendar: calendar) { summary += "\n" + action }
         return summary
     }
@@ -268,6 +298,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.addButton(withTitle: "Test my voice")
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Owner voice")
+        alert.addButton(withTitle: "Focus routine")
         let choice = alert.runModal()
         guard choice != .alertThirdButtonReturn else { return }
         settings.set(locales[max(0, language.indexOfSelectedItem)], forKey: "speechLanguage")
@@ -278,7 +310,126 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if choice == .alertFirstButtonReturn {
             setReply("Try saying “Hey, bro, open Calendar.” This test shows what I heard without running the command.")
             startListening(test: true)
+        } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 {
+            showOwnerVoice()
+        } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 2 {
+            showFocusSetup()
         }
+    }
+
+    private func requireOwner(_ reason: String, _ action: @escaping () -> Void) {
+        guard !requestingPermission else { return }
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            say("Device authentication is unavailable. Use a Mac account with a password.")
+            return
+        }
+        ownerContext = context
+        let request = UUID()
+        ownerRequest = request
+        requestingPermission = true
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] allowed, _ in
+            DispatchQueue.main.async {
+                guard let self, self.ownerRequest == request else { return }
+                self.ownerRequest = nil
+                self.ownerContext = nil
+                self.requestingPermission = false
+                if allowed, self.window?.isVisible == true { action() }
+                else if self.active, NSApp.isActive { self.say("Device authentication was cancelled.") }
+                else { self.stop("Microphone off"); self.setReply("Device authentication was cancelled.") }
+            }
+        }
+    }
+
+    private func showOwnerVoice() {
+        let alert = NSAlert()
+        alert.messageText = OwnerVoice.enabled ? "Owner voice matching is on" : "Enroll your voice on this Mac"
+        alert.informativeText = OwnerVoice.installed
+            ? "Record three short sentences. Only voice embeddings stay on this Mac. Voice matching can make mistakes and can be fooled by recordings."
+            : "Run Install Voice Matching from the Mac download first. It installs the local model and runtime."
+        alert.addButton(withTitle: OwnerVoice.installed ? "Enroll voice" : "Close")
+        if OwnerVoice.enabled { alert.addButton(withTitle: "Remove voice profile") }
+        alert.addButton(withTitle: "Cancel")
+        let result = alert.runModal()
+        if result == .alertFirstButtonReturn, OwnerVoice.installed {
+            requireOwner("enroll a voice profile") {
+                self.ownerSamples = []
+                self.setReply("Sample 1 of 3. Say a full sentence in your normal voice, such as “Help me plan my week and make time for my project.”")
+                self.startListening()
+            }
+        } else if result == .alertSecondButtonReturn, OwnerVoice.enabled {
+            requireOwner("remove the voice profile") {
+                do { try OwnerVoice.remove(); self.setReply("Voice profile removed.") }
+                catch { self.setReply("The voice profile couldn’t be removed.") }
+            }
+        }
+    }
+
+    private func verifyTurn(_ words: String, audio: VoiceCapture) {
+        let id = UUID()
+        verification = id
+        status.stringValue = "Checking voice locally…"
+        Task {
+            let sample = await Task.detached(priority: .userInitiated) { OwnerVoice.embedding(audio) }.value
+            guard verification == id, active, NSApp.isActive else { return }
+            verification = nil
+            if var enrolled = ownerSamples {
+                guard let sample, enrolled.allSatisfy({ OwnerVoice.score($0, sample) >= OwnerVoice.threshold }) else {
+                    say("Try that sample again. Speak one full sentence in your normal voice.")
+                    return
+                }
+                enrolled.append(sample)
+                if enrolled.count < 3 {
+                    ownerSamples = enrolled
+                    say("Sample \(enrolled.count + 1) of 3. Say another full sentence, such as “Remind me to finish my portfolio before Friday evening.”")
+                } else {
+                    stop("Microphone off")
+                    do { try OwnerVoice.store(enrolled); setReply("Owner voice is on. Start listening to try it.") }
+                    catch { setReply("The voice profile couldn’t be saved.") }
+                }
+                return
+            }
+            guard let sample, let profile = try? OwnerVoice.load(), OwnerVoice.matches(sample, profile: profile) else {
+                pending = nil
+                pendingFocus = nil
+                projectLink = nil
+                say(OwnerVoice.installed ? "I couldn’t match that voice. Try a longer command."
+                    : "Voice matching needs its local runtime. Reinstall it or remove the profile in Voice setup.")
+                return
+            }
+            runTurn(words)
+        }
+    }
+
+    private func showFocusSetup() {
+        let alert = NSAlert()
+        alert.messageText = "Focus routine"
+        let folder = settings.string(forKey: "focusFolder")
+        alert.informativeText = "Project folder: \(folder.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "None")\nThe routine can also run one Shortcut from your approved list."
+        let shortcut = NSTextField(string: settings.string(forKey: "focusShortcut") ?? "")
+        shortcut.placeholderString = "Exact Shortcut name (optional)"
+        shortcut.frame = NSRect(x: 0, y: 0, width: 330, height: 26)
+        alert.accessoryView = shortcut
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Choose Folder")
+        alert.addButton(withTitle: "Clear Folder")
+        alert.addButton(withTitle: "Cancel")
+        let selection = alert.runModal()
+        let name = shortcut.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard selection.rawValue <= NSApplication.ModalResponse.alertThirdButtonReturn.rawValue else { return }
+        guard name.isEmpty || DeskCommand.allowedShortcut(name, configured: settings.string(forKey: "approvedShortcuts") ?? "") != nil else {
+            setReply("Approve that exact Shortcut name in Voice setup first.")
+            return
+        }
+        settings.set(name, forKey: "focusShortcut")
+        if selection == .alertThirdButtonReturn { settings.removeObject(forKey: "focusFolder") }
+        if selection == .alertSecondButtonReturn {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            if panel.runModal() == .OK, let url = panel.url { settings.set(url.path, forKey: "focusFolder") }
+        }
+        setReply("Focus routine saved. Say “Start focus” to preview it.")
     }
 
     private func startListening(test: Bool = false) {
@@ -317,7 +468,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             stop("Speech engine unavailable. Try another English language in Voice setup."); return
         }
         let offline = recognizer.supportsOnDeviceRecognition
-        guard offline || settings.bool(forKey: "appleSpeechAllowed") else {
+        let localVoice = ownerSamples != nil || OwnerVoice.enabled
+        guard offline || (!localVoice && settings.bool(forKey: "appleSpeechAllowed")) else {
             stop("No offline speech for this language. Choose another language in Voice setup."); return
         }
         let input = audio.inputNode
@@ -326,7 +478,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = offline
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Hey bro", "confirm shortcut", "stop listening"] +
+        request.contextualStrings = ["Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }.filter { !$0.isEmpty }
@@ -335,7 +487,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let id = UUID()
         turnID = id
         transcript = ""
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        let capture = !voiceTest && localVoice ? VoiceCapture(rate: format.sampleRate) : nil
+        voiceCapture = capture
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            capture?.append(buffer)
+            request.append(buffer)
+        }
         installedTap = true
         audio.prepare()
         do { try audio.start() } catch { stop("Could not start the microphone."); return }
@@ -351,7 +508,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                     }
                     if self.transcript != words {
                         self.transcript = words
-                        self.heard.stringValue = "Heard: " + words
+                        if capture == nil { self.heard.stringValue = "Heard: " + words }
                         self.silence?.invalidate()
                         self.silence = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { [weak self] _ in
                             DispatchQueue.main.async {
@@ -389,6 +546,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         task?.cancel()
         task = nil
         recognizer = nil
+        voiceCapture = nil
     }
 
     private func stop(_ message: String) {
@@ -397,6 +555,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         requestingPermission = false
         calendarRequest = nil
         pending = nil
+        pendingFocus = nil
+        projectLink = nil
+        ownerSamples = nil
+        verification = nil
+        ownerContext?.invalidate()
+        ownerContext = nil
+        ownerRequest = nil
         wake?.cancel()
         wake = nil
         stopCapture()
@@ -407,16 +572,28 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func finishTurn(_ spoken: String) {
         let words = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let audio = voiceCapture
         stopCapture()
-        heard.stringValue = "Heard: " + words
         if voiceTest {
             stop("Test complete · microphone off")
+            heard.stringValue = "Heard: " + words
             setReply("Check the words above. You can adjust the language or vocabulary in Voice setup.")
             return
         }
         guard !words.isEmpty else { stop("No speech heard · microphone off"); return }
+        if let audio {
+            verifyTurn(words, audio: audio)
+            return
+        }
+        runTurn(words)
+    }
+
+    private func runTurn(_ words: String) {
+        heard.stringValue = "Heard: " + words
         let command = DeskCommand.parse(words)
         if command != .confirmShortcut { pending = nil }
+        if command != .confirmFocus { pendingFocus = nil }
+        if command != .openProject { projectLink = nil }
         handle(command)
     }
 
@@ -442,16 +619,144 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
+    private func prepareFocus(hackathon: Bool) {
+        guard focusSession == nil else { say("A focus session is already running. Say finish focus to log it."); return }
+        let plan = sharedPlan()
+        let now = Date()
+        let upcoming = plan?.openFocus.filter { ($0.interval?.end ?? .distantPast) > now }
+            .min { $0.start < $1.start }
+        let project = hackathon ? plan?.project(named: "", hackathon: true) :
+            (upcoming.flatMap { plan?.project(named: $0.title) } ?? plan?.project(named: ""))
+        if hackathon, project == nil { say("Attach a plan with an active hackathon first."); return }
+        pendingFocus = (project, Date().addingTimeInterval(75))
+        var message = project.map { "\($0.title). \($0.step) A 25-minute focus timer is ready." }
+            ?? "A 25-minute focus timer is ready."
+        if settings.string(forKey: "focusFolder") != nil { message += " I’ll open your chosen project folder." }
+        if let name = focusShortcut() { message += " I’ll ask you to authenticate before running \(name)." }
+        if settings.string(forKey: "sharedPlan") == nil { message += " Attach a shared plan to count this time toward your targets." }
+        say(message + " Say confirm focus to start.")
+    }
+
+    private func focusShortcut() -> String? {
+        let selected = settings.string(forKey: "focusShortcut") ?? ""
+        return DeskCommand.allowedShortcut(selected, configured: settings.string(forKey: "approvedShortcuts") ?? "")
+    }
+
+    private func confirmFocus() {
+        guard let (project, until) = pendingFocus, until > Date(), focusSession == nil else {
+            pendingFocus = nil
+            say("Ask me to start focus first.")
+            return
+        }
+        pendingFocus = nil
+        if let shortcut = focusShortcut() {
+            guard !runningShortcut else { say("Wait for your current Shortcut to finish."); return }
+            requireOwner("run your focus Shortcut and start a focus session") {
+                self.startFocus(project)
+                self.runShortcut(shortcut)
+                self.openFocusFolder()
+            }
+        } else {
+            startFocus(project)
+            openFocusFolder()
+        }
+    }
+
+    private func openFocusFolder() {
+        guard let path = settings.string(forKey: "focusFolder") else { return }
+        var isFolder: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+        }
+    }
+
+    private func startFocus(_ project: DeskPlan.Project?) {
+        let file = settings.string(forKey: "sharedPlan").map { URL(fileURLWithPath: $0) }
+        focusSession = (UUID().uuidString, project?.title ?? "Focus session", project?.step ?? "Focus work", Date(), file)
+        focusTimer = Timer.scheduledTimer(withTimeInterval: 25 * 60, repeats: false) { [weak self] _ in
+            DispatchQueue.main.async { self?.finishFocus() }
+        }
+        say("Focus started. \(project?.step ?? "I’ll let you know when the timer ends.")")
+    }
+
+    private func finishFocus(announce: Bool = true) {
+        guard let session = focusSession else { say("There is no focus session running."); return }
+        focusTimer?.invalidate()
+        focusTimer = nil
+        focusSession = nil
+        let end = min(Date(), session.start.addingTimeInterval(25 * 60))
+        let seconds = max(0, Int(end.timeIntervalSince(session.start)))
+        if let file = session.file {
+            var queue = focusLogs()
+            queue.append(DeskPlan.FocusLog(file: file, id: session.id, title: session.title, step: session.step, start: session.start, end: end))
+            saveFocusLogs(queue)
+            if announce { flushFocusLogs() }
+        }
+        guard announce else { return }
+        let message = "Focus session ended. \(seconds / 60) minutes and \(seconds % 60) seconds."
+        if NSApp.isActive { say(message) } else { setReply(message); NSSound.beep() }
+    }
+
+    private func focusLogs() -> [DeskPlan.FocusLog] {
+        guard let data = settings.data(forKey: "pendingFocusLogs") else { return [] }
+        return (try? JSONDecoder().decode([DeskPlan.FocusLog].self, from: data)) ?? []
+    }
+
+    private func saveFocusLogs(_ logs: [DeskPlan.FocusLog]) {
+        if let data = try? JSONEncoder().encode(logs) { settings.set(data, forKey: "pendingFocusLogs") }
+    }
+
+    private func flushFocusLogs(report: Bool = false) {
+        guard !flushingFocus else { if report { say("Focus logs are updating.") }; return }
+        let logs = focusLogs()
+        guard !logs.isEmpty else { if report { say("There are no pending focus logs.") }; return }
+        flushingFocus = true
+        Task {
+            let done = await Task.detached(priority: .utility) {
+                logs.compactMap { log -> String? in
+                    do { try log.write(); return log.id } catch { return nil }
+                }
+            }.value
+            flushingFocus = false
+            let remaining = focusLogs().filter { !done.contains($0.id) }
+            saveFocusLogs(remaining)
+            let message = remaining.isEmpty ? "Focus time saved to the shared plan." :
+                "Some focus time is saved on this Mac. Say retry focus log when the shared file is available."
+            if report && active && NSApp.isActive { say(message) }
+            else { setReply(message) }
+            if remaining.contains(where: { entry in !logs.contains(where: { $0.id == entry.id }) }) { flushFocusLogs() }
+        }
+    }
+
+    private func resumeProject(_ name: String) {
+        guard let project = sharedPlan()?.project(named: name) else {
+            say("Use the exact title in your attached plan.")
+            return
+        }
+        if let link = project.link { projectLink = (link, Date().addingTimeInterval(60)) }
+        say("\(project.title). \(project.step)" + (projectLink == nil ? "" : " Say open project link to open its page."))
+    }
+
     private func handle(_ command: DeskCommand) {
         switch command {
         case .stop: stop("Microphone off"); setReply("Listening stopped.")
-        case .help: say("Try plan my day, plan my week, open Calendar, remember this, or set a timer for five minutes.")
+        case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
+        case .morning: showSchedule(week: false, morning: true)
         case .today: showSchedule(week: false)
         case .week: showSchedule(week: true)
         case .sharedPlan: readSharedPlan(progress: false)
         case .progress: readSharedPlan(progress: true)
+        case .focus(let hackathon): prepareFocus(hackathon: hackathon)
+        case .confirmFocus: confirmFocus()
+        case .finishFocus: finishFocus()
+        case .retryLog: flushFocusLogs(report: true)
+        case .resume(let name): resumeProject(name)
+        case .openProject:
+            guard let (url, until) = projectLink, until > Date() else { say("Ask me to continue a saved project first."); return }
+            projectLink = nil
+            NSWorkspace.shared.open(url)
         case .openApp(let name):
             guard let identifier = DeskCommand.appIDs[name],
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
@@ -505,7 +810,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .confirmShortcut:
             guard let request = pending, request.1 > Date(), !runningShortcut else { pending = nil; say("There’s no shortcut waiting for confirmation."); return }
             pending = nil
-            runShortcut(request.0)
+            requireOwner("allow the approved Shortcut to run") { self.runShortcut(request.0) }
         case .cancel: pending = nil; say("Cancelled.")
         case .unknown: say("I didn’t recognize that command. Say help for the list.")
         }
@@ -547,10 +852,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 @main
 enum DeskAssistantApp {
     @MainActor static func main() {
+        signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--self-test") {
             precondition(DeskCommand.parse("Hey, bro, open Safari") == .openApp("safari"))
             precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
             precondition(DeskCommand.parse("Plan my week") == .week)
+            precondition(DeskCommand.parse("Hey bro, start my day") == .morning)
+            precondition(DeskCommand.parse("Start hackathon mode") == .focus(true))
+            precondition(DeskCommand.parse("Continue my portfolio") == .resume("portfolio"))
+            precondition(DeskCommand.parse("Confirm focus") == .confirmFocus)
+            precondition(OwnerVoice.matches([0.8, 0.2], profile: [[1, 0], [0.9, 0.1], [1, 0.1]]))
+            precondition(!OwnerVoice.matches([0, 1], profile: [[1, 0], [0.9, 0.1], [1, 0.1]]))
             precondition(DeskCommand.parse("Review my progress") == .progress)
             precondition(DeskCommand.parse("Show my prep plan") == .sharedPlan)
             let calendar = Calendar(identifier: .gregorian)
@@ -565,13 +877,16 @@ enum DeskAssistantApp {
             let stamp = Int64(when.timeIntervalSince1970 * 1000)
             let json = """
             {"format":"opportunity-desk","version":1,
-            "goals":[{"title":"Portfolio","week":"Draft an outline"}],
+            "goals":[{"title":"Portfolio","week":"Draft an outline","resumeStep":"Write the problem statement",
+              "resumeLink":"https://example.com/portfolio"}],
             "targets":[{"id":"day-2026-11-30","date":"2026-11-30","zone":"UTC","minutes":30}],
             "sessions":[{"endedAt":\(stamp),"seconds":900,"completed":true}]}
             """
             let plan = try! JSONDecoder().decode(DeskPlan.self, from: Data(json.utf8))
             precondition(plan.nextAction(now: when, calendar: utc) == "Weekly goal: Draft an outline.")
             precondition(plan.progress(now: when, calendar: utc, weekly: false).contains("50 percent"))
+            precondition(plan.project(named: "portfolio")?.step == "Write the problem statement")
+            precondition(plan.project(named: "portfolio")?.link?.host == "example.com")
             precondition(DeskCommand.parse("Set a timer for five minutes") == .timer(300))
             precondition(DeskCommand.parse("Don't set a timer for five minutes") == .unknown)
             precondition(DeskCommand.parse("Remember this: prep for Friday") == .remember("prep for Friday"))
@@ -581,7 +896,21 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("open a shell and execute anything") != .confirmShortcut)
             precondition(DeskCommand.isVoiceURL(URL(string: "opportunitydesk-mac://listen")!))
             precondition(!DeskCommand.isVoiceURL(URL(string: "opportunitydesk-mac://listen?run=anything")!))
-            print("Mac assistant command and wake URL checks passed.")
+            do {
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                let file = directory.appendingPathComponent("plan.json")
+                try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                try! Data(json.utf8).write(to: file)
+                let log = DeskPlan.FocusLog(file: file, id: "smoke-focus", title: "Portfolio",
+                                            step: "Write the problem statement", start: when, end: when.addingTimeInterval(600))
+                try! log.write()
+                try! log.write()
+                let updated = try! DeskPlan.read(file)
+                precondition(updated.sessions?.count == 2)
+                precondition(updated.progress(now: when, calendar: utc, weekly: false).contains("83 percent"))
+            }
+            print("Mac commands, voice matching, and shared focus log checks passed.")
             return
         }
         let app = NSApplication.shared
