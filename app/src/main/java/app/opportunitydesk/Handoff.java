@@ -16,13 +16,15 @@ final class Handoff {
     static final int MAX_BYTES = 4 * 1024 * 1024;
 
     static JSONObject snapshot(List<JSONObject> opportunities, List<JSONObject> goals, List<JSONObject> sessions,
-                               List<JSONObject> checkIns, boolean includeMood) {
+                               List<JSONObject> checkIns, List<JSONObject> targets, List<JSONObject> focus, boolean includeMood) {
         var file = new JSONObject();
         DeskData.put(file, "format", "opportunity-desk");
         DeskData.put(file, "version", 1);
         DeskData.put(file, "opportunities", new JSONArray(opportunities));
         DeskData.put(file, "goals", new JSONArray(goals));
         DeskData.put(file, "sessions", new JSONArray(sessions));
+        DeskData.put(file, "targets", new JSONArray(targets));
+        DeskData.put(file, "focus", new JSONArray(focus));
         var checklists = new JSONObject();
         for (String type : new String[]{"Hackathon", "Internship", "Scholarship", "Other"}) {
             var labels = new JSONArray();
@@ -47,7 +49,7 @@ final class Handoff {
         if (!"opportunity-desk".equals(file.optString("format")) || file.optInt("version") != 1) {
             throw new IOException("Choose a version 1 Opportunity Desk handoff file.");
         }
-        for (String key : new String[]{"opportunities", "goals", "sessions", "checkIns"}) {
+        for (String key : new String[]{"opportunities", "goals", "sessions", "checkIns", "targets", "focus"}) {
             JSONArray rows = file.optJSONArray(key);
             if (rows == null && file.has(key)) throw new IOException("Malformed " + key + " data.");
             if (rows == null) continue;
@@ -74,6 +76,24 @@ final class Handoff {
         }
         if (!row.optString("id").matches("[a-zA-Z0-9-]{1,80}") || row.optString("title").trim().isEmpty()) {
             throw new IOException("An item has an invalid ID or title.");
+        }
+        if (collection.equals("targets")) {
+            try {
+                var period = Progress.period(LocalDate.parse(row.optString("date")),
+                    java.time.ZoneId.of(row.optString("zone")), row.optBoolean("weekly"));
+                period.from();
+                period.until();
+                int minutes = row.optInt("minutes");
+                if (!period.id().equals(row.optString("id")) || minutes < 1 || minutes > (period.weekly() ? 10080 : 1440)) {
+                    throw new IOException("Invalid focus target.");
+                }
+            } catch (java.time.DateTimeException | ArithmeticException error) {
+                throw new IOException("Invalid focus target date or time zone.");
+            }
+        }
+        if (collection.equals("focus") && (row.optLong("start") <= 0 || row.optLong("end") <= row.optLong("start")
+            || row.optLong("end") - row.optLong("start") > 120 * 60_000L || row.optString("step").trim().isEmpty())) {
+            throw new IOException("Invalid focus block.");
         }
         if (collection.equals("opportunities")) {
             String link = row.optString("link");

@@ -1,16 +1,71 @@
 package app.opportunitydesk;
 
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.temporal.TemporalAdjusters;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
-    enum Kind { TODAY, NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, PREFERENCES, HELP }
+    enum Kind { TODAY, NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, TARGETS, PREFERENCES, HELP }
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|note this)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
     private static final Pattern GOAL = Pattern.compile("(?is)^(?:set|add|create) (?:a |my )?goal(?:\\s*:\\s*|\\s+to\\s+)(.+)$");
     private static final Pattern GREETING = Pattern.compile("(?i)^hey[, ]+bro(?:[,.:!? ]+|$)");
+    private static final Pattern CAPTURE = Pattern.compile("(?i)^(?:i (?:just )?found|capture) (?:a |an |this )?(hackathon|internship|scholarship|opportunity)(?=$|[ :,.!?])[ :,.!?]*(.*)$");
+    private static final Pattern DEADLINE_CHANGE = Pattern.compile("^(?:(?:my |the )?(?:(hackathon|internship|scholarship|opportunity) )?)deadline (?:moved to|is now) (.+)$");
+    private static final Pattern PROTECTED_DAY = Pattern.compile("^(?:un)?protect (today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$");
+    private static final Pattern SET_TARGET = Pattern.compile("^set (?:a |my )?(daily|weekly) (?:focus )?target (?:of |to )?(.+)$");
+
+    record Capture(String type, String detail) {}
+    record DeadlineChange(String type, LocalDate date) {}
+    record TargetDraft(boolean weekly, int minutes) {}
+
+    static Capture capture(String input) {
+        var match = CAPTURE.matcher(withoutGreeting(input));
+        if (!match.matches()) return null;
+        String type = match.group(1).toLowerCase(Locale.ROOT);
+        String detail = match.group(2).trim();
+        if (detail.toLowerCase(Locale.ROOT).matches("i (?:might enter|could enter|want to apply for)[.!?]*")) detail = "";
+        return new Capture(type.equals("opportunity") ? "Other" : Character.toUpperCase(type.charAt(0)) + type.substring(1), detail);
+    }
+
+    static String normalized(String input) {
+        return withoutGreeting(input).toLowerCase(Locale.ROOT).replace('’', '\'').trim().replaceFirst("[.!?]+$", "");
+    }
+
+    static LocalDate protectedDay(String text, LocalDate now) {
+        var match = PROTECTED_DAY.matcher(text);
+        if (!match.matches()) return null;
+        String day = match.group(1);
+        if (day.equals("today")) return now;
+        if (day.equals("tomorrow")) return now.plusDays(1);
+        return now.with(TemporalAdjusters.nextOrSame(DayOfWeek.valueOf(day.toUpperCase(Locale.ROOT))));
+    }
+
+    static TargetDraft targetDraft(String input) {
+        var match = SET_TARGET.matcher(normalized(input));
+        if (!match.matches()) return null;
+        int minutes = number(MINUTES, match.group(2));
+        return minutes == 0 ? null : new TargetDraft(match.group(1).equals("weekly"), minutes);
+    }
+
+    static DeadlineChange deadlineChange(String input, LocalDate today) {
+        var match = DEADLINE_CHANGE.matcher(normalized(input));
+        if (!match.matches()) return null;
+        String date = match.group(2);
+        LocalDate day = protectedDay("protect " + date, today);
+        if (day == null) {
+            try {
+                day = LocalDate.parse(date);
+            } catch (java.time.DateTimeException error) {
+                return null;
+            }
+        }
+        return day.isBefore(today) ? null : new DeadlineChange(match.group(1), day);
+    }
 
     static String withoutGreeting(String input) {
         return GREETING.matcher(input.trim()).replaceFirst("");
@@ -44,7 +99,8 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
         int energy = number(ENERGY, text);
         Kind kind;
         if (text.contains("deadline rescue") || text.contains("missed") && (text.contains("prep") || text.contains("session"))
-            || text.contains("rescue my plan")) kind = Kind.RESCUE;
+            || text.contains("rescue my plan") || text.contains("replan my week")) kind = Kind.RESCUE;
+        else if (normalized(input).matches("(?:show |how am i doing on )?my (?:daily |weekly |focus )?targets?|(?:show )?(?:my )?target progress")) kind = Kind.TARGETS;
         else if ((text.contains("compare") || text.contains("which") || text.contains("pick"))
             && (text.contains("opportunit") || text.contains("hackathon") || text.contains("internship") || text.contains("scholarship"))) kind = Kind.COMPARE;
         else if (text.contains("my preferences") || text.contains("assistant preferences")) kind = Kind.PREFERENCES;

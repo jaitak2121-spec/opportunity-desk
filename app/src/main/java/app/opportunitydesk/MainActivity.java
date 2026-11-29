@@ -53,11 +53,14 @@ public final class MainActivity extends Activity {
     private final List<JSONObject> checkIns = new ArrayList<>();
     private final List<JSONObject> radarSources = new ArrayList<>();
     private final List<JSONObject> sessions = new ArrayList<>();
+    private final List<JSONObject> targets = new ArrayList<>();
+    private final List<JSONObject> focus = new ArrayList<>();
     private LinearLayout page;
     private int tab;
     private int freeMinutes = 30;
     private Runnable afterCalendarPermission;
     private boolean handoffMood;
+    private static final java.util.concurrent.atomic.AtomicBoolean PUBLISHING_PLAN = new java.util.concurrent.atomic.AtomicBoolean();
     private final VoiceOutput voice = new VoiceOutput(this);
     private final VoiceInput microphone = new VoiceInput(this);
     private java.util.function.Consumer<Boolean> microphonePermission;
@@ -72,6 +75,8 @@ public final class MainActivity extends Activity {
         load("checkIns", checkIns);
         load("radarSources", radarSources);
         load("sessions", sessions);
+        load("targets", targets);
+        load("focus", focus);
         phoneSpeechTest = state != null && state.getBoolean("phoneSpeechTest");
         for (JSONObject item : opportunities) if (item.optString("id").isEmpty()) DeskData.touch(item);
         for (JSONObject goal : goals) if (goal.optString("id").isEmpty()) DeskData.touch(goal);
@@ -128,7 +133,9 @@ public final class MainActivity extends Activity {
             String title = intent.getStringExtra(Intent.EXTRA_SUBJECT);
             if (title == null) title = shared.replace(link, "").trim();
             if (title.trim().isEmpty()) title = Uri.parse(link).getHost();
-            opportunityForm(null, title, link);
+            var capture = pendingCapture();
+            if (capture != null && !link.isEmpty()) opportunityDraft(capture, link, null);
+            else opportunityForm(null, title == null ? "" : title, link);
         }
     }
 
@@ -197,6 +204,8 @@ public final class MainActivity extends Activity {
     private void showToday() {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
         addButton(page, "Plan my day", true, this::showDailyPlan);
+        addButton(page, "Targets and progress", false, this::showTargets);
+        if (!focus.isEmpty()) addButton(page, "Tracked focus blocks", false, this::showFocusBlocks);
         addButton(page, "Talk to Desk Assistant", false, () -> showAssistant("", false));
         addButton(page, "Voice setup", false, this::showVoiceSetup);
         addButton(page, "Plan the next 7 days", false, this::showWeek);
@@ -258,6 +267,8 @@ public final class MainActivity extends Activity {
     private void showSaved() {
         heading("Opportunities", "Keep deadlines and your next prep step together.");
         addButton(page, "Save an opportunity", true, () -> opportunityForm(null, "", ""));
+        if (pendingCapture() != null) addButton(page, "Continue opportunity draft", false,
+            () -> showAssistant("Show my opportunity draft", true));
         addButton(page, "Compare opportunities", false, this::chooseComparison);
         addButton(page, "Assistant preferences", false, this::showPreferences);
         addButton(page, "Voice notes", false, this::showAssistantNotes);
@@ -372,8 +383,35 @@ public final class MainActivity extends Activity {
     }
 
     private List<Planner.Busy> readCalendar(ZonedDateTime now) {
-        return checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
-            ? calendarBusy(now) : null;
+        return focusBusy(now, "");
+    }
+
+    private java.util.Set<String> protectedDays() {
+        return new java.util.HashSet<>(getPreferences(MODE_PRIVATE).getStringSet("protectedDays", java.util.Collections.emptySet()));
+    }
+
+    private void saveProtection(LocalDate date, boolean protect) {
+        var days = protectedDays();
+        days.removeIf(day -> day.compareTo(LocalDate.now().toString()) < 0);
+        if (protect) days.add(date.toString());
+        else days.remove(date.toString());
+        getPreferences(MODE_PRIVATE).edit().putStringSet("protectedDays", days).apply();
+    }
+
+    private List<Planner.Busy> focusBusy(ZonedDateTime now, String excluding) {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return null;
+        var busy = calendarBusy(now);
+        if (busy == null) return null;
+        for (String value : protectedDays()) {
+            var day = LocalDate.parse(value);
+            busy.add(new Planner.Busy(day.atStartOfDay(now.getZone()).toInstant(),
+                day.plusDays(1).atStartOfDay(now.getZone()).toInstant()));
+        }
+        for (var row : focus) {
+            if (row.optString("id").equals(excluding) || row.optLong("doneAt") > 0 || row.optLong("end") <= now.toInstant().toEpochMilli()) continue;
+            busy.add(new Planner.Busy(Instant.ofEpochMilli(row.optLong("start")), Instant.ofEpochMilli(row.optLong("end"))));
+        }
+        return busy;
     }
 
     private OpportunityAdvice.Candidate adviceCandidate(JSONObject item, ZonedDateTime now) {
@@ -647,14 +685,33 @@ public final class MainActivity extends Activity {
     }
 
     private void opportunityForm(JSONObject existing, String title, String link) {
+        opportunityForm(existing, title, link, null, null, false);
+    }
+
+    private void opportunityDraft(AssistantCommand.Capture capture, String link, Instant reportedCutoff) {
+        var host = Uri.parse(link).getHost();
+        String title = capture.detail().isEmpty() ? (host == null ? "" : host) : capture.detail();
+        opportunityForm(null, title, link, capture.type(), reportedCutoff, true);
+    }
+
+    private void opportunityForm(JSONObject existing, String title, String link, String draftType,
+                                 Instant reportedCutoff, boolean inbox) {
         JSONObject entry = existing == null ? new JSONObject() : existing;
         LinearLayout form = dialogBody();
         EditText name = field(form, "Name", existing == null ? title : entry.optString("title"));
         EditText source = field(form, "Link", existing == null ? link : entry.optString("link"));
         source.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        Spinner kind = select(form, "Type", TYPES, index(TYPES, entry.optString("type")));
+        Spinner kind = select(form, "Type", TYPES, index(TYPES, entry.optString("type", draftType == null ? TYPES[0] : draftType)));
         Spinner state = select(form, "Status", STATES, index(STATES, entry.optString("state")));
         var dates = new java.util.EnumMap<Deadlines.Kind, Deadlines.Date>(Deadlines.Kind.class);
+        if (inbox) {
+            addText(form, "First step · Check the organizer’s rules, eligibility, and date.", 15, TEAL, true);
+            if (reportedCutoff != null) {
+                addText(form, "Research reported a cutoff around " + formatSlot(reportedCutoff.atZone(ZoneId.systemDefault()))
+                    + ". Check what it applies to before saving.", 15, MUTED, false);
+            }
+        }
+        var dateButtons = new java.util.EnumMap<Deadlines.Kind, Button>(Deadlines.Kind.class);
         for (var label : Deadlines.Kind.values()) {
             dates.put(label, Deadlines.get(entry, label));
             Button date = button(dateLabel(label, dates.get(label)), false, () -> {});
@@ -663,7 +720,20 @@ public final class MainActivity extends Activity {
                 date.setText(dateLabel(label, updated));
             }));
             form.addView(date);
+            dateButtons.put(label, date);
         }
+        if (reportedCutoff != null) addButton(form, "Use reported cutoff…", false, () -> {
+            var time = reportedCutoff.atZone(ZoneId.systemDefault());
+            var kinds = Deadlines.Kind.values();
+            String[] labels = java.util.Arrays.stream(kinds).map(item -> item.label).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Which date did the organizer report?")
+                .setItems(labels, (d, which) -> {
+                    var field = kinds[which];
+                    var draft = new Deadlines.Date(field, time.toLocalDate(), time.toLocalTime().withSecond(0).withNano(0), time.getZone());
+                    dates.put(field, draft);
+                    dateButtons.get(field).setText(dateLabel(field, draft));
+                }).setNegativeButton("Cancel", null).show();
+        });
         Spinner eligibility = select(form, "Eligibility", ELIGIBILITY, index(ELIGIBILITY, entry.optString("eligibility")));
         EditText topics = field(form, "Opportunity topics, e.g. pitching, design", entry.optString("topics"));
         EditText estimate = minuteField(form, "Remaining prep estimate in minutes (optional)", entry.optInt("prepEstimate"));
@@ -720,6 +790,7 @@ public final class MainActivity extends Activity {
             put(entry, "notes", value(notes));
             DeskData.touch(entry);
             if (existing == null) opportunities.add(0, entry);
+            if (inbox) clearCapture();
             save("opportunities", opportunities);
             dialog.dismiss();
             tab = 1;
@@ -949,7 +1020,7 @@ public final class MainActivity extends Activity {
             return;
         }
         ZonedDateTime now = ZonedDateTime.now();
-        List<Planner.Busy> busy = calendarBusy(now);
+        List<Planner.Busy> busy = readCalendar(now);
         if (busy == null) {
             new AlertDialog.Builder(this).setMessage("Calendar availability is unavailable. Choose a time in your calendar.")
                 .setPositiveButton("Open calendar", (dialog, which) -> insertBlock(title, step, null))
@@ -1122,6 +1193,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Close", null).create();
         var busy = readCalendar(now);
         var requests = dailyRequests(now);
+        addProgress(content, now.toLocalDate(), now.getZone(), false);
         addText(content, deadlineReply(now).answer(), 16, INK, false);
         if (requests.isEmpty()) {
             addText(content, "Commit to an opportunity or set a weekly goal action to get a plan.", 16, MUTED, false);
@@ -1151,9 +1223,9 @@ public final class MainActivity extends Activity {
                 addText(row, request.step().label() + " · " + request.step().minutes() + " min", 16, INK, false);
                 var start = block.start();
                 addText(row, start == null ? "No time fits today before the cutoff." : formatSlot(start), 15, MUTED, false);
-                if (start != null) addButton(row, "Review in calendar", false, () -> {
+                if (start != null) addButton(row, "Track or review block", false, () -> {
                     dialog.dismiss();
-                    insertBlock(request.title(), request.step(), start);
+                    showFocusDraft(new FocusDraft(request, start, ""), this::showDailyPlan);
                 });
             }
         }
@@ -1165,7 +1237,7 @@ public final class MainActivity extends Activity {
         ZonedDateTime now = ZonedDateTime.now();
         LinearLayout content = dialogBody();
         boolean calendarAllowed = checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
-        List<Planner.Busy> busy = calendarAllowed ? calendarBusy(now) : null;
+        List<Planner.Busy> busy = readCalendar(now);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("Next 7 days").setView(scroll(content)).setNegativeButton("Close", null).create();
         if (busy == null) {
@@ -1199,7 +1271,11 @@ public final class MainActivity extends Activity {
             var start = block.start();
             addText(row, start == null ? "No block fits before the cutoff" :
                 formatSlot(start) + (busy == null ? " · calendar unchecked" : ""), 15, MUTED, false);
-            if (start != null) addButton(row, "Review in calendar", false, () -> {
+            if (start != null && busy != null) addButton(row, "Track or review block", false, () -> {
+                dialog.dismiss();
+                showFocusDraft(new FocusDraft(request, start, ""), this::showWeek);
+            });
+            else if (start != null) addButton(row, "Review in calendar", false, () -> {
                 dialog.dismiss();
                 insertBlock(request.title(), step, start);
             });
@@ -1247,9 +1323,297 @@ public final class MainActivity extends Activity {
         }
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Weekly review").setView(scroll(content))
             .setNegativeButton("Close", null).create();
+        addProgress(content, now.toLocalDate(), now.getZone(), true);
+        addWeeklyAdvice(content, dialog, now);
         for (JSONObject goal : goals) addButton(content, "Choose next action · " + goal.optString("title"),
             false, () -> { dialog.dismiss(); goalForm(goal); });
         dialog.show();
+    }
+
+    private JSONObject targetFor(Progress.Period period) {
+        return targets.stream().filter(row -> period.id().equals(row.optString("id"))).findFirst().orElse(null);
+    }
+
+    private long loggedSeconds(Progress.Period period) {
+        return sessions.stream().filter(row -> period.contains(row.optLong("endedAt")))
+            .mapToLong(row -> Math.max(0L, row.optLong("seconds"))).sum();
+    }
+
+    private String progressSummary(Progress.Period period) {
+        var target = targetFor(period);
+        if (target != null) period = targetPeriod(target);
+        var measured = period;
+        long seconds = loggedSeconds(period);
+        long done = sessions.stream().filter(row -> measured.contains(row.optLong("endedAt")) && row.optBoolean("completed")).count();
+        long blocks = focus.stream().filter(row -> measured.contains(row.optLong("doneAt"))).count();
+        int minutes = target == null ? 0 : target.optInt("minutes");
+        return Math.round(seconds / 60.0) + (minutes == 0 ? " min logged · no target set"
+            : " / " + minutes + " min · " + Progress.percent(seconds, minutes) + "%")
+            + "\n" + done + " steps completed in logged sessions · " + blocks + " focus blocks marked done";
+    }
+
+    private Progress.Period targetPeriod(JSONObject row) {
+        return Progress.period(LocalDate.parse(row.optString("date")), ZoneId.of(row.optString("zone")), row.optBoolean("weekly"));
+    }
+
+    private void addProgress(LinearLayout content, LocalDate date, ZoneId zone, boolean weekly) {
+        var period = Progress.period(date, zone, weekly);
+        addText(content, weekly ? "Week of " + period.start() : "Today", 18, INK, true);
+        addText(content, progressSummary(period), 16, MUTED, false);
+    }
+
+    private void showTargets() {
+        var now = ZonedDateTime.now();
+        var today = now.toLocalDate();
+        var zone = now.getZone();
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Targets and progress").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        for (boolean weekly : new boolean[]{false, true}) {
+            var period = Progress.period(today, zone, weekly);
+            var target = targetFor(period);
+            addProgress(content, today, zone, weekly);
+            addButton(content, weekly ? "Set this week’s target" : "Set today’s target", false, () -> {
+                dialog.dismiss();
+                editTarget(period, target == null ? 0 : target.optInt("minutes"), this::showTargets);
+            });
+        }
+        var history = targets.stream().filter(row -> {
+            var period = targetPeriod(row);
+            return !period.start().equals(Progress.period(today, zone, period.weekly()).start());
+        }).sorted(Comparator.comparing((JSONObject row) -> row.optString("date")).reversed())
+            .collect(java.util.stream.Collectors.toList());
+        if (!history.isEmpty()) addText(content, "Saved targets", 20, INK, true);
+        for (var row : history) {
+            var period = targetPeriod(row);
+            addText(content, (period.weekly() ? "Week of " : "") + period.start() + "\n" + progressSummary(period),
+                16, INK, false);
+        }
+        dialog.show();
+    }
+
+    private void editTarget(Progress.Period period, int suggested, Runnable after) {
+        var form = dialogBody();
+        addText(form, (period.weekly() ? "Week of " : "Daily target for ") + period.start(), 16, INK, false);
+        var field = minuteField(form, "Focus minutes", suggested);
+        var dialog = formDialog("Focus target", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int minutes = minutesValue(field, period.weekly() ? 10080 : 1440);
+            if (minutes <= 0) {
+                if (minutes == 0) field.setError("Enter at least one minute.");
+                return;
+            }
+            var existing = targetFor(period);
+            var row = existing == null ? new JSONObject() : existing;
+            put(row, "id", period.id());
+            put(row, "title", period.weekly() ? "Weekly focus target" : "Daily focus target");
+            put(row, "date", period.start().toString());
+            put(row, "zone", existing == null ? period.zone().getId() : row.optString("zone"));
+            put(row, "weekly", period.weekly());
+            put(row, "minutes", minutes);
+            DeskData.touch(row);
+            if (existing == null) targets.add(row);
+            save("targets", targets);
+            dialog.dismiss();
+            after.run();
+        });
+    }
+
+    private void addWeeklyAdvice(LinearLayout content, AlertDialog dialog, ZonedDateTime now) {
+        var date = now.toLocalDate();
+        var zone = now.getZone();
+        var last = Progress.period(date.minusWeeks(1), zone, true);
+        var earlier = Progress.period(date.minusWeeks(2), zone, true);
+        long recent = loggedSeconds(last);
+        long previous = loggedSeconds(earlier);
+        if (recent + previous > 0) {
+            int minutes = (int) Math.max(5, Math.min(10080, Math.round((recent + previous) / 120.0 / 5) * 5));
+            addText(content, "Try " + minutes + " focus minutes next week. That’s close to your weekly average over the last two full weeks.",
+                16, MUTED, false);
+            addButton(content, "Review next week’s target", false, () -> {
+                dialog.dismiss();
+                editTarget(Progress.period(date.plusWeeks(1), zone, true), minutes, () -> showWeeklyReview(ZonedDateTime.now()));
+            });
+        }
+        long missedEvenings = focus.stream().filter(row -> row.optLong("doneAt") == 0
+            && last.contains(row.optLong("start")) && Instant.ofEpochMilli(row.optLong("start")).atZone(zone).getHour() >= 17).count();
+        if (missedEvenings >= 2) {
+            addText(content, missedEvenings + " evening focus blocks were left open last week. Try booking your top priority before 5 PM.",
+                16, MUTED, false);
+        }
+    }
+
+    private record FocusDraft(Planner.Request request, ZonedDateTime start, String existingId) {}
+
+    private FocusDraft firstFocus(boolean weekly) {
+        var now = ZonedDateTime.now();
+        var busy = readCalendar(now);
+        if (busy == null) return null;
+        var requests = weekly ? weeklyRequests(now, selectedWeeklyGoal()) : dailyRequests(now);
+        var blocks = weekly ? Planner.week(now, requests, busy, planningHours()) : Planner.today(now, requests, busy, planningHours());
+        return blocks.stream().filter(block -> block.start() != null).min(Comparator.comparing(Planner.Block::start))
+            .map(block -> new FocusDraft(block.request(), block.start(), "")).orElse(null);
+    }
+
+    private FocusDraft nextTrackedFocus() {
+        long now = System.currentTimeMillis();
+        return focus.stream().filter(row -> row.optLong("doneAt") == 0 && row.optLong("end") > now)
+            .min(Comparator.comparingLong(row -> row.optLong("start"))).map(row ->
+                new FocusDraft(focusRequest(row), Instant.ofEpochMilli(row.optLong("start")).atZone(ZoneId.systemDefault()),
+                    row.optString("id"))).orElse(null);
+    }
+
+    private void showReplan() {
+        var now = ZonedDateTime.now();
+        var missed = focus.stream().filter(row -> row.optLong("doneAt") == 0 && row.optLong("end") <= now.toInstant().toEpochMilli())
+            .max(Comparator.comparingLong(row -> row.optLong("end"))).orElse(null);
+        if (missed == null) {
+            if (activeOpportunities().isEmpty()) showWeek();
+            else chooseDeadlineRescue();
+            return;
+        }
+        var request = focusRequest(missed);
+        var busy = focusBusy(now, missed.optString("id"));
+        var start = busy == null ? null : Planner.firstSlotBefore(now, request.cutoff(), request.step().minutes(), busy, planningHours());
+        if (start != null) {
+            showFocusDraft(new FocusDraft(request, start, missed.optString("id")), this::showFocusBlocks);
+        } else {
+            new AlertDialog.Builder(this).setTitle("No replacement block found")
+                .setMessage("Check calendar access and the cutoff, or review the rest of your week.")
+                .setPositiveButton("Open weekly plan", (d, which) -> showWeek())
+                .setNegativeButton("Close", null).show();
+        }
+    }
+
+    private FocusDraft suggestFocus(Planner.Request request, LocalDate date, String existingId) {
+        return suggestFocus(request, date, existingId, LocalTime.MIDNIGHT);
+    }
+
+    private FocusDraft suggestFocus(Planner.Request request, LocalDate date, String existingId, LocalTime earliest) {
+        var now = ZonedDateTime.now();
+        var busy = focusBusy(now, existingId);
+        if (busy == null || date.isBefore(now.toLocalDate()) || !date.isBefore(now.toLocalDate().plusDays(7))) return null;
+        var anchor = date.atTime(earliest).atZone(now.getZone());
+        if (anchor.isBefore(now)) anchor = now;
+        var slot = Planner.today(anchor, java.util.Collections.singletonList(request), busy, planningHours()).get(0).start();
+        return slot == null ? null : new FocusDraft(request, slot, existingId);
+    }
+
+    private String focusLabel(FocusDraft draft) {
+        return draft.request().title() + "\n" + draft.request().step().label() + " · "
+            + draft.request().step().minutes() + " min\n" + formatSlot(draft.start());
+    }
+
+    private void showFocusDraft(FocusDraft draft, Runnable after) {
+        var request = draft.request();
+        var dialog = new AlertDialog.Builder(this).setTitle("Review focus block").setMessage(focusLabel(draft))
+            .setPositiveButton(draft.existingId().isEmpty() ? "Track block" : "Save move", (d, which) -> {
+                if (!trackFocus(draft).isEmpty()) after.run();
+            })
+            .setNegativeButton("Cancel", null);
+        if (draft.existingId().isEmpty()) dialog.setNeutralButton("Review in calendar", (d, which) ->
+            insertBlock(request.title(), request.step(), draft.start()));
+        dialog.show();
+    }
+
+    private JSONObject focusRow(String id) {
+        return focus.stream().filter(row -> id.equals(row.optString("id"))).findFirst().orElse(null);
+    }
+
+    private Planner.Request focusRequest(JSONObject row) {
+        String itemId = row.optString("itemId");
+        var item = opportunities.stream().filter(entry -> itemId.equals(entry.optString("id"))).findFirst().orElse(null);
+        var step = new Planner.Step(row.optString("step"), (int) ((row.optLong("end") - row.optLong("start")) / 60_000));
+        return new Planner.Request(itemId, row.optString("title"), step, item == null ? null : cutoff(item));
+    }
+
+    private String trackFocus(FocusDraft draft) {
+        var now = ZonedDateTime.now();
+        var start = draft.start();
+        var request = draft.request();
+        var end = start.plusMinutes(request.step().minutes());
+        var busy = focusBusy(now, draft.existingId());
+        var existing = focusRow(draft.existingId());
+        var entry = opportunities.stream().filter(item -> request.id().equals(item.optString("id"))).findFirst().orElse(null);
+        var currentCutoff = entry == null ? request.cutoff() : cutoff(entry);
+        if (busy == null || !draft.existingId().isEmpty() && (existing == null || existing.optLong("doneAt") != 0)
+            || start.isBefore(now) || end.toLocalTime().isAfter(planningHours().close(start.toLocalDate()))
+            || entry != null && !active(entry) || currentCutoff != null && end.toInstant().isAfter(currentCutoff)
+            || busy.stream().anyMatch(event -> event.start().isBefore(end.toInstant()) && event.end().isAfter(start.toInstant()))) {
+            Toast.makeText(this, "That block is no longer available. Check the plan again.", Toast.LENGTH_LONG).show();
+            return "";
+        }
+        var row = existing == null ? new JSONObject() : existing;
+        put(row, "title", request.title());
+        put(row, "itemId", request.id());
+        put(row, "step", request.step().label());
+        put(row, "start", start.toInstant().toEpochMilli());
+        put(row, "end", end.toInstant().toEpochMilli());
+        DeskData.touch(row);
+        if (existing == null) focus.add(row);
+        save("focus", focus);
+        render();
+        return row.optString("id");
+    }
+
+    private void showFocusBlocks() {
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Tracked focus blocks").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        var rows = new ArrayList<>(focus);
+        rows.sort(Comparator.comparingLong((JSONObject row) -> row.optLong("start")).reversed());
+        for (var row : rows) {
+            boolean done = row.optLong("doneAt") != 0;
+            var request = focusRequest(row);
+            var start = Instant.ofEpochMilli(row.optLong("start")).atZone(ZoneId.systemDefault());
+            var card = card(content, Color.WHITE);
+            addText(card, (done ? "Done · " : "") + focusLabel(new FocusDraft(request, start, row.optString("id"))),
+                16, INK, false);
+            if (done) {
+                addButton(card, "Reopen block", false, () -> updateFocusStatus(row, 0, dialog));
+                continue;
+            }
+            if (request.cutoff() != null && start.plusMinutes(request.step().minutes()).toInstant().isAfter(request.cutoff())) {
+                addText(card, "This block is after the current prep cutoff.", 15, MUTED, false);
+            }
+            addFocusTimer(card, dialog, row, request);
+            addButton(card, "Mark block done", false, () -> updateFocusStatus(row, System.currentTimeMillis(), dialog));
+            addButton(card, "Move to tomorrow", false, () -> {
+                var draft = suggestFocus(request, LocalDate.now().plusDays(1), row.optString("id"));
+                if (draft == null) {
+                    Toast.makeText(this, "No checked slot fits tomorrow. Check your calendar and cutoff.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                dialog.dismiss();
+                showFocusDraft(draft, this::showFocusBlocks);
+            });
+            if (!start.isBefore(ZonedDateTime.now())) addButton(card, "Review in calendar", false,
+                () -> insertBlock(request.title(), request.step(), start));
+        }
+        dialog.show();
+    }
+
+    private void updateFocusStatus(JSONObject row, long stamp, AlertDialog dialog) {
+        put(row, "doneAt", stamp);
+        DeskData.touch(row);
+        save("focus", focus);
+        dialog.dismiss();
+        showFocusBlocks();
+    }
+
+    private void addFocusTimer(LinearLayout card, AlertDialog dialog, JSONObject row, Planner.Request request) {
+        var opportunity = activeOpportunities().stream().filter(item -> item.optString("id").equals(request.id())
+            && completed(item) < Planner.steps(item.optString("type")).size()).findFirst().orElse(null);
+        var goal = goals.stream().filter(item -> item.optString("id").equals(request.id()) && !item.optBoolean("done"))
+            .findFirst().orElse(null);
+        if (opportunity == null && goal == null) return;
+        var full = opportunity == null ? goalStep(goal) : nextStep(opportunity);
+        String label = request.step().label();
+        if (!label.equals(full.label()) && !label.equals("Start with a rough pass: " + full.label())) return;
+        addButton(card, "Start focus timer", true, () -> {
+            dialog.dismiss();
+            startSession(opportunity == null ? goal : opportunity, full, request.step(), opportunity == null, row.optString("id"));
+        });
     }
 
     private JSONObject selectedWeeklyGoal() {
@@ -1297,8 +1661,8 @@ public final class MainActivity extends Activity {
 
     private void showHandoff() {
         LinearLayout content = dialogBody();
-        addText(content, "Export a file, open and edit it in Opportunity Desk on your laptop, then import the updated file here.", 16, INK, false);
-        addText(content, "Imports merge newer edits by item. A handoff file includes your opportunity notes and session history.", 15, MUTED, false);
+        addText(content, "Save a handoff in a folder both devices can open. Attach it in Desk Assistant on Mac, or edit it in the desktop companion.", 16, INK, false);
+        addText(content, "Handoffs carry opportunities, goals, tracked focus blocks, targets, and session history. Imports merge newer edits by item.", 15, MUTED, false);
         var mood = new android.widget.CheckBox(this);
         mood.setText(R.string.include_mood);
         content.addView(mood);
@@ -1316,7 +1680,59 @@ public final class MainActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE), 12);
             dialog.dismiss();
         });
+        String linked = getPreferences(MODE_PRIVATE).getString("linkedPlan", "");
+        if (!linked.isEmpty()) addButton(content, "Refresh linked plan", true, () -> {
+            dialog.dismiss();
+            importPlan(Uri.parse(linked), mood.isChecked());
+        });
+        var linkedUri = Uri.parse(linked);
+        if (!linked.isEmpty() && getContentResolver().getPersistedUriPermissions().stream()
+            .anyMatch(item -> item.getUri().equals(linkedUri) && item.isWritePermission())) {
+            addButton(content, "Update linked plan", false, () -> {
+                dialog.dismiss();
+                new AlertDialog.Builder(this).setTitle("Update the shared file?")
+                    .setMessage("Merge the latest edits from the file, then share your updated opportunities, goals, progress, and focus plan.")
+                    .setPositiveButton("Merge and update", (d, which) -> publishPlan(linkedUri, mood.isChecked()))
+                    .setNegativeButton("Cancel", null).show();
+            });
+        }
+        addButton(content, linked.isEmpty() ? "Link a shared handoff" : "Change linked handoff", false, () -> {
+            handoffMood = mood.isChecked();
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 14);
+            dialog.dismiss();
+        });
+        if (!linked.isEmpty()) addButton(content, "Unlink handoff", false, () -> {
+            forgetLinkedPlan(linked);
+            dialog.dismiss();
+        });
+        if (new java.io.File(getFilesDir(), "handoff-before-update.json").exists()) {
+            addButton(content, "Export pre-update recovery copy", false, () -> {
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "opportunity-desk-recovery.json"), 15);
+                dialog.dismiss();
+            });
+        }
         dialog.show();
+    }
+
+    private void forgetLinkedPlan(String linked) {
+        getPreferences(MODE_PRIVATE).edit().remove("linkedPlan").apply();
+        if (!linked.isEmpty()) {
+            try {
+                var uri = Uri.parse(linked);
+                for (var permission : getContentResolver().getPersistedUriPermissions()) {
+                    if (!permission.getUri().equals(uri)) continue;
+                    int access = (permission.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)
+                        | (permission.isWritePermission() ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
+                    getContentResolver().releasePersistableUriPermission(uri, access);
+                    break;
+                }
+            } catch (SecurityException ignored) {
+                // The document provider may already have revoked access.
+            }
+        }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -1333,15 +1749,17 @@ public final class MainActivity extends Activity {
             else if (!test || !phrase.isEmpty()) showAssistant(phrase, !phrase.isEmpty(), test);
             return;
         }
-        if ((request != 11 && request != 12) || result != RESULT_OK || data == null || data.getData() == null) return;
+        if ((request != 11 && request != 12 && request != 14 && request != 15) || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         boolean includeMood = handoffMood;
         handoffMood = false;
-        if (request == 11) {
-            byte[] bytes = Handoff.snapshot(opportunities, goals, sessions, checkIns, includeMood)
+        if (request == 11 || request == 15) {
+            byte[] snapshot = Handoff.snapshot(opportunities, goals, sessions, checkIns, targets, focus, includeMood)
                 .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             new Thread(() -> {
                 try {
+                    byte[] bytes = request == 11 ? snapshot :
+                        new android.util.AtomicFile(new java.io.File(getFilesDir(), "handoff-before-update.json")).readFully();
                     if (bytes.length > Handoff.MAX_BYTES) throw new java.io.IOException("File exceeds 4 MB.");
                     try (var output = getContentResolver().openOutputStream(uri, "wt")) {
                         if (output == null) throw new java.io.IOException("File could not be opened.");
@@ -1352,16 +1770,102 @@ public final class MainActivity extends Activity {
                     handoffMessage("Export failed: " + error.getMessage());
                 }
             }, "desk-export").start();
-        } else {
-            new Thread(() -> {
-                try (var input = getContentResolver().openInputStream(uri)) {
-                    JSONObject file = Handoff.read(input);
-                    runOnUiThread(() -> { if (!isDestroyed()) applyHandoff(file, includeMood); });
-                } catch (java.io.IOException | JSONException | SecurityException error) {
-                    handoffMessage("Import failed: " + error.getMessage());
-                }
-            }, "desk-import").start();
+        } else importPlan(uri, includeMood, request == 14 ? data.getFlags() &
+            (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION) : 0);
+    }
+
+    private void importPlan(Uri uri, boolean includeMood) {
+        importPlan(uri, includeMood, 0);
+    }
+
+    private void importPlan(Uri uri, boolean includeMood, int linkedAccess) {
+        new Thread(() -> {
+            try (var input = getContentResolver().openInputStream(uri)) {
+                JSONObject file = Handoff.read(input);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    if (linkedAccess != 0) {
+                        try {
+                            getContentResolver().takePersistableUriPermission(uri, linkedAccess);
+                            String previous = getPreferences(MODE_PRIVATE).getString("linkedPlan", "");
+                            if (!previous.equals(uri.toString())) forgetLinkedPlan(previous);
+                            getPreferences(MODE_PRIVATE).edit().putString("linkedPlan", uri.toString()).apply();
+                        } catch (SecurityException error) {
+                            handoffMessage("This provider can import the file but couldn’t keep it linked.");
+                        }
+                    }
+                    applyHandoff(file, includeMood);
+                    handoffMessage("Handoff imported.");
+                });
+            } catch (java.io.IOException | JSONException | SecurityException error) {
+                handoffMessage("Import failed: " + error.getMessage());
+            }
+        }, "desk-import").start();
+    }
+
+    private void publishPlan(Uri uri, boolean includeMood) {
+        if (!PUBLISHING_PLAN.compareAndSet(false, true)) {
+            handoffMessage("The shared plan is already updating.");
+            return;
         }
+        new Thread(() -> {
+            try {
+                JSONObject current;
+                try (var input = getContentResolver().openInputStream(uri)) {
+                    current = Handoff.read(input);
+                }
+                runOnUiThread(() -> {
+                    if (isDestroyed()) {
+                        PUBLISHING_PLAN.set(false);
+                        return;
+                    }
+                    applyHandoff(current, includeMood);
+                    var updated = Handoff.snapshot(opportunities, goals, sessions, checkIns, targets, focus, includeMood);
+                    if (!includeMood && current.optJSONArray("checkIns") != null) put(updated, "checkIns", current.optJSONArray("checkIns"));
+                    writeLinkedPlan(uri, current.toString(), updated.toString());
+                });
+            } catch (java.io.IOException | JSONException | SecurityException error) {
+                finishPublish("Couldn’t merge the shared plan. " + error.getMessage());
+            }
+        }, "desk-merge").start();
+    }
+
+    private void writeLinkedPlan(Uri uri, String expected, String updated) {
+        new Thread(() -> {
+            byte[] bytes = updated.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try {
+                if (bytes.length > Handoff.MAX_BYTES) throw new java.io.IOException("The merged file exceeds 4 MB.");
+                if (!expected.equals(updated)) {
+                    var backup = new android.util.AtomicFile(new java.io.File(getFilesDir(), "handoff-before-update.json"));
+                    var stream = backup.startWrite();
+                    try {
+                        stream.write(expected.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        backup.finishWrite(stream);
+                    } catch (java.io.IOException error) {
+                        backup.failWrite(stream);
+                        throw error;
+                    }
+                    try (var input = getContentResolver().openInputStream(uri)) {
+                        if (!Handoff.read(input).toString().equals(expected)) throw new java.io.IOException("The file changed. Try updating again.");
+                    }
+                    try (var output = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (output == null) throw new java.io.IOException("This provider couldn’t write the file.");
+                        output.write(bytes);
+                    }
+                    backup.delete();
+                }
+                finishPublish("Shared plan updated.");
+            } catch (java.io.IOException | JSONException | SecurityException error) {
+                finishPublish("Shared plan update failed. " + error.getMessage() + " Your merged plan is saved on this phone.");
+            }
+        }, "desk-publish").start();
+    }
+
+    private void finishPublish(String message) {
+        PUBLISHING_PLAN.set(false);
+        runOnUiThread(() -> {
+            if (!isDestroyed()) handoffMessage(message);
+        });
     }
 
     private void handoffMessage(String message) {
@@ -1369,6 +1873,56 @@ public final class MainActivity extends Activity {
     }
 
     private record AssistantReply(String answer, String actionLabel, Runnable action) {}
+
+    private AssistantCommand.Capture pendingCapture() {
+        var preferences = getPreferences(MODE_PRIVATE);
+        String type = preferences.getString("inboxType", "");
+        return type.isEmpty() ? null : new AssistantCommand.Capture(type, preferences.getString("inboxTitle", ""));
+    }
+
+    private void reviewDeadlineChange(AssistantCommand.DeadlineChange change, String itemId) {
+        var candidates = activeOpportunities();
+        if (change.type() != null && !change.type().equals("opportunity")) {
+            candidates.removeIf(item -> !change.type().equalsIgnoreCase(item.optString("type")));
+        }
+        var context = candidates.stream().filter(item -> item.optString("id").equals(itemId)).findFirst().orElse(null);
+        if (context != null || candidates.size() == 1) {
+            reviewDeadlineChange(change, context == null ? candidates.get(0) : context);
+        } else if (!candidates.isEmpty()) {
+            String[] names = candidates.stream().map(item -> item.optString("title")).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Which deadline moved?")
+                .setItems(names, (d, which) -> reviewDeadlineChange(change, candidates.get(which)))
+                .setNegativeButton("Cancel", null).show();
+        } else {
+            new AlertDialog.Builder(this).setMessage("Save the opportunity before changing its deadline.")
+                .setPositiveButton("Close", null).show();
+        }
+    }
+
+    private void reviewDeadlineChange(AssistantCommand.DeadlineChange change, JSONObject item) {
+        var kinds = new Deadlines.Kind[]{Deadlines.Kind.REGISTRATION, Deadlines.Kind.SUBMISSION};
+        new AlertDialog.Builder(this).setTitle(item.optString("title") + " · " + change.date())
+            .setItems(new String[]{"Change registration deadline", "Change submission deadline"}, (d, which) -> {
+                var kind = kinds[which];
+                var previous = Deadlines.get(item, kind);
+                var zone = previous == null ? ZoneId.systemDefault() : previous.zone();
+                var suggested = new Deadlines.Date(kind, change.date(), null, zone);
+                editDate(kind, suggested, updated -> {
+                    if (updated == null) return;
+                    Deadlines.set(item, kind, updated);
+                    put(item, "sourceChecked", false);
+                    item.remove("prepPlan");
+                    DeskData.touch(item);
+                    save("opportunities", opportunities);
+                    render();
+                    showDeadlineRescue(item);
+                });
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void clearCapture() {
+        getPreferences(MODE_PRIVATE).edit().remove("inboxType").remove("inboxTitle").remove("inboxLink").apply();
+    }
 
     private void showVoiceSetup() {
         var form = dialogBody();
@@ -1468,6 +2022,11 @@ public final class MainActivity extends Activity {
         String lastWeb = "";
         String lastWebQuestion = "";
         ResearchClient.Answer lastResearch;
+        FocusDraft lastFocus;
+        FocusDraft pendingFocus;
+        LocalDate protectedDate;
+        boolean protect;
+        String captureLink = getPreferences(MODE_PRIVATE).getString("inboxLink", "");
 
         AssistantSpeech(AlertDialog dialog, EditText question, TextView status, Button speak,
                         Button fallback, LinearLayout answer, Button handsFreeButton, boolean microphoneTest) {
@@ -1616,6 +2175,7 @@ public final class MainActivity extends Activity {
                 failed("Please shorten this request.");
                 return;
             }
+            if (planningTurn(prompt, spoken) || captureTurn(prompt, spoken)) return;
             boolean previous = AssistantCommand.savePrevious(prompt);
             String note = previous ? lastText : AssistantCommand.noteText(prompt);
             String goal = AssistantCommand.goalText(prompt);
@@ -1664,12 +2224,150 @@ public final class MainActivity extends Activity {
                         respond("Saved to Voice notes.", spoken, this::openNotes);
                     });
                 } else {
+                    if (command.kind() == AssistantCommand.Kind.TODAY || command.kind() == AssistantCommand.Kind.WEEK) {
+                        lastFocus = firstFocus(command.kind() == AssistantCommand.Kind.WEEK);
+                    }
                     AssistantReply reply = assistantReply(prompt);
                     lastText = reply.answer();
                     showAssistantReply(answer, dialog, reply, false);
                     announce(reply.answer(), spoken);
                 }
             }
+        }
+
+        private void turn(AssistantReply reply, boolean spoken) {
+            lastText = reply.answer();
+            showAssistantReply(answer, dialog, reply, false);
+            announce(reply.answer(), spoken);
+        }
+
+        private boolean captureTurn(String prompt, boolean spoken) {
+            var capture = AssistantCommand.capture(prompt);
+            var link = URL.matcher(prompt);
+            if (capture != null) {
+                captureLink = link.find() ? link.group().replaceFirst("[).,;!?]+$", "") : "";
+                if (!captureLink.isEmpty()) capture = new AssistantCommand.Capture(capture.type(), capture.detail().replace(captureLink, "").trim());
+                getPreferences(MODE_PRIVATE).edit().putString("inboxType", capture.type()).putString("inboxTitle", capture.detail())
+                    .putString("inboxLink", captureLink).apply();
+                showCapture(capture, spoken);
+            } else if (pendingCapture() != null && AssistantCommand.normalized(prompt).matches("(?:show|open) my opportunity draft")) {
+                showCapture(pendingCapture(), spoken);
+            } else if (pendingCapture() != null && AssistantCommand.normalized(prompt).matches("cancel (?:capture|opportunity draft)")) {
+                clearCapture();
+                captureLink = "";
+                turn(new AssistantReply("Opportunity capture cancelled.", null, null), spoken);
+            } else if (pendingCapture() != null && (prompt.startsWith("https://") || prompt.startsWith("http://")
+                || AssistantCommand.normalized(prompt).startsWith("here's the link")) && link.find()) {
+                captureLink = link.group().replaceFirst("[).,;!?]+$", "");
+                getPreferences(MODE_PRIVATE).edit().putString("inboxLink", captureLink).apply();
+                showCapture(pendingCapture(), spoken);
+            } else return false;
+            return true;
+        }
+
+        private void showCapture(AssistantCommand.Capture capture, boolean spoken) {
+            String link = captureLink;
+            turn(new AssistantReply(link.isEmpty() ? "I started an opportunity draft. Paste the link here or share it from your browser."
+                : "The draft is ready to review. First, check the organizer’s rules and deadline.",
+                "Review opportunity draft", () -> opportunityDraft(capture, link, null)), spoken);
+            if (!link.isEmpty()) addButton(answer, "Research deadline and prep", false,
+                () -> research("Research this " + capture.type() + " at " + link + ". Verify the official cutoff and suggest the first prep step.", false));
+        }
+
+        private boolean planningTurn(String prompt, boolean spoken) {
+            String text = AssistantCommand.normalized(prompt);
+            var target = AssistantCommand.targetDraft(prompt);
+            if (target != null) {
+                var period = Progress.period(LocalDate.now(), ZoneId.systemDefault(), target.weekly());
+                turn(new AssistantReply("Review your " + target.minutes() + "-minute " + (target.weekly() ? "weekly" : "daily")
+                    + " focus target.", "Review target", () -> editTarget(period, target.minutes(), MainActivity.this::showTargets)), spoken);
+                return true;
+            }
+            var deadline = AssistantCommand.deadlineChange(prompt, LocalDate.now());
+            if (deadline != null) {
+                String itemId = lastFocus == null ? "" : lastFocus.request().id();
+                pendingFocus = null;
+                lastFocus = null;
+                protectedDate = null;
+                turn(new AssistantReply("Review the new date, " + deadline.date() + ". Then I’ll check which prep still fits.",
+                    "Review deadline change", () -> reviewDeadlineChange(deadline, itemId)), spoken);
+                return true;
+            }
+            if (text.matches("confirm (?:the )?(?:change|move|block|protection)")) {
+                var proposal = pendingFocus;
+                if (proposal != null) {
+                    pendingFocus = null;
+                    String id = trackFocus(proposal);
+                    if (!id.isEmpty()) {
+                        lastFocus = new FocusDraft(proposal.request(), proposal.start(), id);
+                        turn(new AssistantReply("Saved in your focus plan.", "View tracked blocks", MainActivity.this::showFocusBlocks), spoken);
+                    } else turn(new AssistantReply("The time is no longer available. Ask me for another slot.", null, null), spoken);
+                    return true;
+                }
+                if (protectedDate != null) {
+                    var date = protectedDate;
+                    protectedDate = null;
+                    saveProtection(date, protect);
+                    turn(new AssistantReply(protect ? "I’ll keep " + date + " free in future suggestions."
+                        : "I can suggest blocks on " + date + " again.", null, null), spoken);
+                    return true;
+                }
+                turn(new AssistantReply("There’s no change waiting for confirmation.", null, null), spoken);
+                return true;
+            }
+            if (text.matches("cancel (?:the )?(?:change|move|block|protection)")) {
+                pendingFocus = null;
+                protectedDate = null;
+                turn(new AssistantReply("Change cancelled.", null, null), spoken);
+                return true;
+            }
+            var day = AssistantCommand.protectedDay(text, LocalDate.now());
+            if (day != null) {
+                pendingFocus = null;
+                protectedDate = day;
+                protect = text.startsWith("protect ");
+                boolean action = protect;
+                turn(new AssistantReply((action ? "Keep " : "Free up ") + day + (action
+                    ? " clear of future suggestions? Existing blocks stay booked. Say confirm change."
+                    : " for future suggestions? Say confirm change."), "Review change",
+                    () -> new AlertDialog.Builder(MainActivity.this).setTitle("Change protected day?")
+                        .setMessage(day.toString()).setPositiveButton("Save", (d, which) -> saveProtection(day, action))
+                        .setNegativeButton("Cancel", null).show()), spoken);
+                return true;
+            }
+            var move = Pattern.compile("^(?:move|reschedule) (?:that|it|my (?:focus )?block) to (.+)$").matcher(text);
+            LocalDate moveDate = move.matches() ? AssistantCommand.protectedDay("protect " + move.group(1), LocalDate.now()) : null;
+            var command = AssistantCommand.parse(prompt);
+            boolean lighter = lastFocus != null && (text.matches("i(?:'m| am) (?:too tired|exhausted)(?: for (?:that|it))?|make (?:it|that) shorter")
+                || command.minutes() > 0 && text.matches("i (?:only )?have .+"));
+            if (moveDate == null && !lighter && !text.equals("track that")) return false;
+            protectedDate = null;
+            pendingFocus = null;
+            var focusContext = lastFocus;
+            if (focusContext == null && moveDate != null) focusContext = nextTrackedFocus();
+            if (focusContext == null) {
+                turn(new AssistantReply("Ask me to plan your day first, or choose a tracked block to move.", "Open today’s plan", MainActivity.this::showDailyPlan), spoken);
+                return true;
+            }
+            var request = focusContext.request();
+            if (lighter) {
+                int minutes = command.minutes() == 0 ? Math.min(15, request.step().minutes()) : command.minutes();
+                var step = Planner.fit(request.step(), minutes, command.energy() == 0 ? 3 : command.energy());
+                request = new Planner.Request(request.id(), request.title(), step, request.cutoff());
+            }
+            boolean evening = lighter && (text.contains("tonight") || text.contains("this evening"));
+            LocalDate date = moveDate != null ? moveDate : evening ? LocalDate.now() : focusContext.start().toLocalDate();
+            var draft = suggestFocus(request, date, focusContext.existingId(), evening ? LocalTime.of(17, 0) : LocalTime.MIDNIGHT);
+            if (draft == null) {
+                turn(new AssistantReply("I couldn’t find an open block on " + date + " within your hours and cutoff.",
+                    "Open today’s plan", MainActivity.this::showDailyPlan), spoken);
+            } else {
+                pendingFocus = draft;
+                lastFocus = draft;
+                turn(new AssistantReply(focusLabel(draft) + "\nSay confirm change to save this block.",
+                    "Review proposed block", () -> showFocusDraft(draft, MainActivity.this::showFocusBlocks)), spoken);
+            }
+            return true;
         }
 
         boolean researchFollowUp(String prompt) {
@@ -1734,6 +2432,14 @@ public final class MainActivity extends Activity {
                         lastText = notesFromResearch(found);
                         String fit = researchCalendarFit(found);
                         renderResearch(answer, dialog, found, prompt, fit);
+                        var capture = pendingCapture();
+                        if (capture != null && !captureLink.isEmpty() && prompt.startsWith("Research this " + capture.type() + " at " + captureLink + ".")) {
+                            String link = captureLink;
+                            addButton(answer, "Review opportunity draft with reported cutoff", true, () -> {
+                                dialog.dismiss();
+                                opportunityDraft(capture, link, found.cutoff());
+                            });
+                        }
                         announce(spokenResearch(found) + (fit.isEmpty() ? "" : " " + fit), spoken);
                     });
                 } catch (Exception error) {
@@ -1957,8 +2663,14 @@ public final class MainActivity extends Activity {
                 yield new AssistantReply(items.isEmpty() ? "Save opportunities first so I can compare them."
                     : rankingSummary(rankings(items, now, readCalendar(now))), "Compare opportunities", this::chooseComparison);
             }
-            case RESCUE -> new AssistantReply("Choose the opportunity you want to replan. I’ll check your remaining prep and cutoff.",
-                "Open deadline rescue", this::chooseDeadlineRescue);
+            case RESCUE -> new AssistantReply("I’ll check for a replacement block and review any remaining prep.",
+                "Review changes", this::showReplan);
+            case TARGETS -> {
+                var today = Progress.period(now.toLocalDate(), now.getZone(), false);
+                var week = Progress.period(now.toLocalDate(), now.getZone(), true);
+                yield new AssistantReply("Today, " + progressSummary(today) + ". This week, " + progressSummary(week) + ".",
+                    "Open targets and progress", this::showTargets);
+            }
             case PREFERENCES -> new AssistantReply("You can review your topics and available hours in Assistant preferences.",
                 "View preferences", this::showPreferences);
             case DEADLINES -> deadlineReply(now);
@@ -2099,13 +2811,12 @@ public final class MainActivity extends Activity {
         } else {
             int minutes = requests.stream().mapToInt(request -> request.step().minutes()).sum();
             answer = "I found " + minutes + " minutes of prep across " + requests.size() + " actions this week.";
-            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
-                var busy = calendarBusy(now);
-                if (busy != null) {
-                    var first = Planner.week(now, requests, busy, planningHours()).stream().filter(block -> block.start() != null).findFirst().orElse(null);
-                    answer += first == null ? " I didn’t find a block that fits around your calendar." :
-                        " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
-                }
+            var busy = readCalendar(now);
+            if (busy != null) {
+                var first = Planner.week(now, requests, busy, planningHours()).stream().filter(block -> block.start() != null)
+                    .min(Comparator.comparing(Planner.Block::start)).orElse(null);
+                answer += first == null ? " I didn’t find a block that fits around your calendar." :
+                    " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
             }
         }
         return new AssistantReply(answer, "Open weekly plan", this::showWeek);
@@ -2115,6 +2826,8 @@ public final class MainActivity extends Activity {
         mergeRows(opportunities, file.optJSONArray("opportunities"), "id");
         mergeRows(goals, file.optJSONArray("goals"), "id");
         mergeRows(sessions, file.optJSONArray("sessions"), "id");
+        mergeRows(targets, file.optJSONArray("targets"), "id");
+        mergeRows(focus, file.optJSONArray("focus"), "id");
         sessions.sort(Comparator.comparingLong((JSONObject row) -> row.optLong("endedAt")).reversed());
         if (includeMood) {
             mergeRows(checkIns, file.optJSONArray("checkIns"), "date");
@@ -2124,10 +2837,11 @@ public final class MainActivity extends Activity {
             .putString("opportunities", new JSONArray(opportunities).toString())
             .putString("goals", new JSONArray(goals).toString())
             .putString("sessions", new JSONArray(sessions).toString())
+            .putString("targets", new JSONArray(targets).toString())
+            .putString("focus", new JSONArray(focus).toString())
             .putString("checkIns", new JSONArray(checkIns).toString()).apply();
         ReminderReceiver.update(this, false);
         render();
-        handoffMessage("Handoff imported.");
     }
 
     private void mergeRows(List<JSONObject> local, JSONArray incoming, String identity) {
@@ -2163,6 +2877,10 @@ public final class MainActivity extends Activity {
     }
 
     private void startSession(JSONObject item, Planner.Step next, Planner.Step suggested, boolean goal) {
+        startSession(item, next, suggested, goal, "");
+    }
+
+    private void startSession(JSONObject item, Planner.Step next, Planner.Step suggested, boolean goal, String focusId) {
         if (!activeSession().optString("id").isEmpty()) {
             Toast.makeText(this, "You already have a prep session running.", Toast.LENGTH_SHORT).show();
         } else {
@@ -2174,6 +2892,7 @@ public final class MainActivity extends Activity {
             put(session, "step", next.label());
             put(session, "suggestion", suggested.label());
             put(session, "goal", goal);
+            if (!focusId.isEmpty()) put(session, "focusId", focusId);
             put(session, "planned", suggested.minutes());
             put(session, "startedAt", System.currentTimeMillis());
             put(session, "elapsedStart", android.os.SystemClock.elapsedRealtime());
@@ -2247,6 +2966,12 @@ public final class MainActivity extends Activity {
             } else {
                 setPrepProgress(item, completed(item) + 1);
                 storage.putString("opportunities", new JSONArray(opportunities).toString());
+            }
+            var block = focusRow(session.optString("focusId"));
+            if (block != null && block.optLong("doneAt") == 0) {
+                put(block, "doneAt", ended);
+                DeskData.touch(block);
+                storage.putString("focus", new JSONArray(focus).toString());
             }
         }
         storage.apply();

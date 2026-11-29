@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import EventKit
 import Speech
+import UniformTypeIdentifiers
 
 final class DeskWindow: NSWindow {
     override var canBecomeKey: Bool { true }
@@ -92,7 +93,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
         let help = NSButton(title: "Commands", target: self, action: #selector(showHelp))
         let plan = NSButton(title: "Plan my day", target: self, action: #selector(showToday))
-        let buttons = NSStackView(views: [listen, plan, setup, help])
+        let attach = NSButton(title: "Attach plan", target: self, action: #selector(attachPlan))
+        let buttons = NSStackView(views: [listen, plan, attach, setup, help])
         buttons.spacing = 10
         let stack = NSStackView(views: [title, status, buttons, heard, reply])
         stack.orientation = .vertical
@@ -123,7 +125,42 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     @objc private func showHelp() {
-        setReply("Try “Plan my day”, “Plan my week”, “Open Calendar”, “Search for hackathons”, “Remember this: practice my pitch”, or “Set a timer for five minutes”. Say “Stop listening” to end.")
+        setReply("Try “Plan my day”, “Plan my week”, “Show my prep plan”, “Review my progress”, “Open Calendar”, or “Set a timer for five minutes”. Say “Stop listening” to end.")
+    }
+
+    @objc private func attachPlan() {
+        stop("Microphone off")
+        let panel = NSOpenPanel()
+        panel.message = "Choose an Opportunity Desk handoff exported from Android."
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let plan = try DeskPlan.read(url)
+            settings.set(url.path, forKey: "sharedPlan")
+            setReply(plan.nextAction(now: Date(), calendar: .current) ?? "Plan attached. Ask me to review your progress.")
+        } catch {
+            setReply("The selected file couldn’t be read as an Opportunity Desk handoff.")
+        }
+    }
+
+    private func sharedPlan() -> DeskPlan? {
+        guard let path = settings.string(forKey: "sharedPlan") else { return nil }
+        return try? DeskPlan.read(URL(fileURLWithPath: path))
+    }
+
+    private func readSharedPlan(progress: Bool) {
+        guard let plan = sharedPlan() else {
+            say("Attach a readable Opportunity Desk handoff to use your shared plan.")
+            return
+        }
+        let now = Date()
+        if progress {
+            let today = plan.progress(now: now, calendar: .current, weekly: false)
+            let week = plan.progress(now: now, calendar: .current, weekly: true)
+            say(today + "\n" + week)
+        } else {
+            say(plan.nextAction(now: now, calendar: .current) ?? "Your shared plan has no upcoming prep blocks, dates, or weekly actions.")
+        }
     }
 
     @objc private func showToday() {
@@ -149,8 +186,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             guard calendarRequest == request else { return }
             calendarRequest = nil
             requestingPermission = false
-            let message = allowed ? scheduleSummary(week: week)
-                : "Allow Desk Assistant to access Calendars in System Settings, then try again."
+            let message: String
+            if allowed { message = scheduleSummary(week: week) }
+            else {
+                let plan = sharedPlan()?.nextAction(now: Date(), calendar: .current)
+                message = "Allow Desk Assistant to access Calendars in System Settings." + (plan.map { "\n" + $0 } ?? "")
+            }
             if spoken && active && NSApp.isActive { say(message) }
             else if spoken && active { stop("Microphone off · window inactive"); setReply(message) }
             else { setReply(message) }
@@ -160,6 +201,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func scheduleSummary(week: Bool) -> String {
         let now = Date()
         let calendar = Calendar.current
+        let plan = sharedPlan()
         guard let day = calendar.dateInterval(of: .day, for: now),
               let end = calendar.date(byAdding: .day, value: week ? 7 : 1, to: day.start) else {
             return "I couldn’t determine the calendar dates."
@@ -179,8 +221,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             summary += " Next is \(title) at \(time)."
         }
         if !week {
-            let busy = upcoming.filter { $0.availability != .free && $0.endDate > $0.startDate }
+            var busy = upcoming.filter { $0.availability != .free && $0.endDate > $0.startDate }
                 .map { DateInterval(start: $0.startDate, end: $0.endDate) }
+            busy.append(contentsOf: plan?.openFocus.compactMap(\.interval) ?? [])
             if let start = DeskCommand.focusStart(now: now, day: day.start, busy: busy, calendar: calendar) {
                 let time = DateFormatter.localizedString(from: start, dateStyle: .none, timeStyle: .short)
                 summary += " You have 30 minutes for focus work starting at \(time)."
@@ -188,6 +231,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 summary += " I couldn’t find a 30-minute focus block before 9 PM today."
             }
         }
+        if let action = plan?.nextAction(now: now, calendar: calendar) { summary += "\n" + action }
         return summary
     }
 
@@ -406,6 +450,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
         case .today: showSchedule(week: false)
         case .week: showSchedule(week: true)
+        case .sharedPlan: readSharedPlan(progress: false)
+        case .progress: readSharedPlan(progress: true)
         case .openApp(let name):
             guard let identifier = DeskCommand.appIDs[name],
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
@@ -505,12 +551,27 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Hey, bro, open Safari") == .openApp("safari"))
             precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
             precondition(DeskCommand.parse("Plan my week") == .week)
+            precondition(DeskCommand.parse("Review my progress") == .progress)
+            precondition(DeskCommand.parse("Show my prep plan") == .sharedPlan)
             let calendar = Calendar(identifier: .gregorian)
             let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 9))!
             let end = start.addingTimeInterval(30 * 60)
             let busy = [DateInterval(start: start, end: end)]
             precondition(DeskCommand.focusStart(now: start, day: start, busy: busy, calendar: calendar) == end)
             precondition(DeskCommand.focusStart(now: start.addingTimeInterval(12 * 3600), day: start, busy: [], calendar: calendar) == nil)
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0)!
+            let when = utc.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 12))!
+            let stamp = Int64(when.timeIntervalSince1970 * 1000)
+            let json = """
+            {"format":"opportunity-desk","version":1,
+            "goals":[{"title":"Portfolio","week":"Draft an outline"}],
+            "targets":[{"id":"day-2026-11-30","date":"2026-11-30","zone":"UTC","minutes":30}],
+            "sessions":[{"endedAt":\(stamp),"seconds":900,"completed":true}]}
+            """
+            let plan = try! JSONDecoder().decode(DeskPlan.self, from: Data(json.utf8))
+            precondition(plan.nextAction(now: when, calendar: utc) == "Weekly goal: Draft an outline.")
+            precondition(plan.progress(now: when, calendar: utc, weekly: false).contains("50 percent"))
             precondition(DeskCommand.parse("Set a timer for five minutes") == .timer(300))
             precondition(DeskCommand.parse("Don't set a timer for five minutes") == .unknown)
             precondition(DeskCommand.parse("Remember this: prep for Friday") == .remember("prep for Friday"))

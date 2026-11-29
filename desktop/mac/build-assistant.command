@@ -9,7 +9,7 @@ mkdir -p "$app/Contents/MacOS"
 cp "$source_dir/Info.plist" "$app/Contents/Info.plist"
 for architecture in arm64 x86_64; do
     xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macosx13.0" -sdk "$sdk" \
-        -module-cache-path "$build_tmp/modules" "$source_dir/Commands.swift" "$source_dir/DeskAssistant.swift" \
+        -module-cache-path "$build_tmp/modules" "$source_dir/Commands.swift" "$source_dir/DeskPlan.swift" "$source_dir/DeskAssistant.swift" \
         -o "$build_tmp/DeskAssistant-$architecture"
 done
 xcrun lipo -create "$build_tmp/DeskAssistant-arm64" "$build_tmp/DeskAssistant-x86_64" -output "$app/Contents/MacOS/DeskAssistant"

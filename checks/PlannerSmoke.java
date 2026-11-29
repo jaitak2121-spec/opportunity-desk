@@ -34,6 +34,20 @@ public final class PlannerSmoke {
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
         check(AssistantCommand.parse("Hey, bro, what should I do today?").kind() == AssistantCommand.Kind.TODAY, "daily plan request");
         check(AssistantCommand.goalText("Hey, bro, set a goal to publish my portfolio").equals("publish my portfolio"), "voice goal draft");
+        check(AssistantCommand.capture("I found a hackathon I might enter").detail().isEmpty(), "capture without a name");
+        check(AssistantCommand.capture("Hey, bro, I found a scholarship: Future Fellows").type().equals("Scholarship"), "voice capture type");
+        check(AssistantCommand.protectedDay("protect saturday", now.toLocalDate()).equals(now.toLocalDate().plusDays(5)), "protected day");
+        check(AssistantCommand.deadlineChange("My hackathon deadline moved to Thursday", now.toLocalDate())
+            .date().equals(now.toLocalDate().plusDays(3)), "follow-up deadline date");
+        check(AssistantCommand.parse("I missed a session. Replan my week.").kind() == AssistantCommand.Kind.RESCUE, "replan request");
+        check(AssistantCommand.targetDraft("Set a weekly target of 300 minutes").equals(
+            new AssistantCommand.TargetDraft(true, 300)), "weekly target keeps its full duration");
+        var week = Progress.period(now.toLocalDate().plusDays(6), now.getZone(), true);
+        check(week.start().equals(now.toLocalDate()) && week.contains(week.from()) && !week.contains(week.until()),
+            "weekly target starts Monday and excludes the next week");
+        var dst = Progress.period(java.time.LocalDate.of(2026, 3, 8), java.time.ZoneId.of("America/New_York"), false);
+        check(dst.until() - dst.from() == 23 * 60 * 60 * 1000L, "daily target uses calendar days across clock changes");
+        check(Progress.percent(2700, 60) == 75 && Progress.percent(4500, 60) == 125, "target attainment");
         check(AssistantCommand.parse("Connect to my laptop").kind() == AssistantCommand.Kind.REMOTE, "explicit remote laptop request");
         check(AssistantCommand.parse("What is due on my laptop?").kind() == AssistantCommand.Kind.DEADLINES, "mentioning laptop does not trigger remote access");
         check(AssistantCommand.noteText("Remember this: test my pitch").equals("test my pitch"), "explicit note capture");

@@ -14,6 +14,10 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - Open **Today** for a prep step sized to your available time and energy. Run a timer, log the time, and mark a step complete. Completed sessions refine future estimates for the same task type.
 - Tap **Plan my day** on Today or say **“What should I do today?”**. Desk Assistant uses your committed opportunities, weekly goal, energy check-in, and available hours to suggest focus blocks. Allow calendar access to check for conflicts. Review each block in your calendar app before saving it.
 - Use **Plan the next 7 days** or ask **“Plan my week”** to see deadlines and suggested prep blocks for up to two committed opportunities and one weekly goal. The weekly review shows completed actions and logged sessions.
+- Under **Today → Targets and progress**, set a focus-minutes target for today and another for the week. Try **“Set a daily target of thirty minutes.”** The app keeps each dated target alongside logged minutes, attainment, steps finished during sessions, and blocks marked done. Sessions count in the period when they finish. Weeks run Monday through Sunday.
+- From a plan, choose **Track or review block**. **Tracked focus blocks** lets you start a timer, mark a block done, or move it. Ask **“Plan my day”** and then **“Move that to tomorrow,” “I only have twenty minutes,”** or **“I’m too tired for that.”** The assistant checks your calendar, availability, and cutoff before asking you to confirm a change. A confirmed move updates the app’s tracked block. Calendar events you already saved can be adjusted in your calendar app.
+- Say **“Protect Saturday”** to keep the next Saturday free of new suggestions, then confirm. Say **“Unprotect Saturday”** to restore that day. **“My hackathon deadline moved to Thursday”** opens a date review and then checks what prep still fits.
+- **Weekly review** suggests a focus target from the last two full weeks of logged time. If multiple evening focus blocks were left open last week, it recommends trying earlier hours. You choose whether to adopt the next week’s target.
 - In **Saved**, enable deadline notifications for committed opportunities. The app schedules reminders around 24 and 3 hours before a date and opens the item's prep checklist when tapped. Android battery settings can delay delivery.
 - In **Opportunity radar**, follow chosen RSS or Atom feeds, filter by topic or format, or watch a short excerpt of an HTTPS page. Review a flagged change against the source page. Dates are saved from your own confirmation.
 - In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Say **“Set a goal to finish my portfolio”** to open a draft. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
@@ -23,6 +27,7 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - Open **Today → Voice setup** to select your English locale, add names or terms to help recognition, and try a sample without running the command. Enable **Start listening when I open the assistant** if you want the mic to start as soon as the assistant panel opens. An optional “Hey, bro” at the beginning of a command works while listening.
 - Say **“Remember this: bring my project notes”** to save an editable text note. **“Save that”** saves the previous answer or an unrecognized question shown in the panel. Open **Saved → Voice notes** to edit or delete notes. Opportunity Desk does not store microphone audio. Voice notes stay on Android.
 - Once research is connected, try **“Research this hackathon: [name or URL]. Verify the deadline and estimate how much prep I need.”** The assistant searches the web, reads back its conclusion, and shows clickable sources. You can save the answer, choose a source for an opportunity draft, or check your calendar. Calendar checks stay on the phone. Review the organizer’s deadline before saving it.
+- Say **“I found a hackathon I might enter.”** Paste the organizer link in the assistant or share it to Opportunity Desk later. Review the draft and its first prep step. With research connected, **Research deadline and prep** can look up a cutoff and offer it for review before you choose which date field to fill.
 
 ## Decide what to pursue
 
@@ -36,10 +41,10 @@ The app stores entries on your device and requires no account or model API. Cale
 ## Phone and laptop
 
 1. In Android, go to **Goals → Phone / laptop handoff → Export handoff file**. Optional mood and energy notes are excluded by default.
-2. Transfer the exported JSON file or save it to a shared location you control. On your laptop, run `python3 desktop/opportunity_desk.py` with Python 3.9+ and Tkinter installed, then choose **Open handoff**.
-3. Edit prep progress, status, notes, or goal actions and select **Save handoff as…**. On Android, choose **Import edits** and pick the updated file.
+2. Save the JSON to a shared location you control. Choose **Link a shared handoff** on Android and **Attach plan** in Desk Assistant on Mac. They use the file for opportunities, goals, tracked blocks, focus targets, and progress. Ask the Mac assistant **“Show my prep plan”** or **“Review my progress.”**
+3. To edit the shared plan on your laptop, open the file in the desktop companion and choose **Save changes**. Tap **Refresh linked plan** on Android for laptop edits. To share Android changes back, tap **Update linked plan** when the document provider grants write access. For providers that only grant read access, export a new copy.
 
-Handoff is an explicit file transfer. Imports keep the newer version of each item and preserve local items absent from the file. Deletions are local and may reappear if imported from an older file. A handoff file is readable JSON, so keep it private and enable mood export only when you want those notes in the file.
+Refresh and update are explicit actions. Imports keep the newer version of each item and preserve local items absent from the file. Deletions are local and may reappear if imported from an older file. A handoff file is readable JSON, so keep it private. Enable mood transfer only when you want to share those notes. An update preserves mood notes already in the shared file even if you leave mood transfer off.
 
 ## Talk to Desk Assistant on your Mac
 
@@ -47,7 +52,7 @@ Handoff is an explicit file transfer. Imports keep the newer version of each ite
 2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
 3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant runs only an exact match on that list.
 
-Say **“Plan my day”** or click the button in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Grant Calendar access when prompted. The Mac brief reads local Calendar data. Android goals and opportunities are stored on the phone.
+Say **“Plan my day”** or click the button in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Grant Calendar access when prompted. When a shared plan is attached, the brief also reads upcoming prep from the file and considers its tracked blocks when looking for free time.
 
 ### Set up “Hey, bro”
 

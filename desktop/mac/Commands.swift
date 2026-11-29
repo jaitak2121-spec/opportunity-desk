@@ -1,7 +1,7 @@
 import Foundation
 
 enum DeskCommand: Equatable {
-    case stop, help, time, date, today, week, notes, confirmShortcut, cancel
+    case stop, help, time, date, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
     case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
 
     static func parse(_ input: String) -> Self {
@@ -22,6 +22,8 @@ enum DeskCommand: Equatable {
              "find time to focus": return .today
         case "plan my week", "what's on my schedule this week", "what is on my schedule this week",
              "what's on my calendar this week": return .week
+        case "show my prep plan", "read my shared plan", "show my goals": return .sharedPlan
+        case "review my progress", "show my targets", "how am i doing": return .progress
         case "read my notes", "open my notes", "show my notes": return .notes
         case "confirm shortcut": return .confirmShortcut
         case "cancel", "cancel shortcut", "never mind": return .cancel
