@@ -21,6 +21,13 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - Say **“Remember this: bring my project notes”** to save an editable text note. **“Save that”** saves the previous answer or an unrecognized question shown in the panel. Open **Saved → Voice notes** to edit or delete notes. Opportunity Desk does not store microphone audio. Voice notes stay on Android.
 - Once research is connected, try **“Research this hackathon: [name or URL]. Verify the deadline and estimate how much prep I need.”** The assistant searches the web, reads back its conclusion, and shows clickable sources. You can save the answer, choose a source for an opportunity draft, or check your calendar. Calendar checks stay on the phone. Review the organizer’s deadline before saving it.
 
+## Decide what to pursue
+
+- Open **Saved → Compare opportunities** and select up to five, or ask **“Which hackathon should I pick?”** The app ranks saved eligibility, goal and topic matches, calendar fit, and remaining prep. It flags tentative recommendations and conflicts. Use **Research official rules and dates** to look up the selected organizer links, then review the organizer's confirmed details before updating the saved record.
+- In an opportunity's **Edit** screen, enter eligibility, topics, an optional prep estimate, and the event duration if known. Mark the organizer's rules and dates checked once you confirm them. The schedule reads up to seven days of visible calendars and uses your available hours. A calendar match still depends on accurate saved dates and duration.
+- Open **Today → Deadline rescue** or say **“I missed a prep session.”** It can move remaining work, suggest a shorter plan that keeps all checklist steps, or suggest passing. **Track this prep plan** keeps the proposed slots in the app. A past slot with no matching logged prep or checklist progress is flagged on Today. **Review in calendar** lets you save a suggested block as an event separately.
+- Say **“Weeknights are busy”** or **“I want to practice pitching”** to remember a preference. Open **Saved → Assistant preferences** to edit or remove topics and unavailable times. The app uses these settings locally for rankings and prep suggestions.
+
 The app stores entries on your device and requires no account or model API. Calendar blocks use your phone's local time and use the day before a cutoff when its exact time is unknown. Radar requests the source URLs you add and checks them approximately every six hours, subject to Android scheduling. It compares text around a phrase on static pages. Feed format filters use words in the title or description.
 
 ## Phone and laptop
