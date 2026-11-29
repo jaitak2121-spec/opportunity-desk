@@ -2,4 +2,6 @@
     <string name="app_name">Opportunity Desk</string>
     <string name="deadline_value">Deadline · %1$s</string>
     <string name="deadline_empty">Set a deadline</string>
+    <string name="set_optional_time">Set time (optional)</string>
+    <string name="include_mood">Include mood and energy notes</string>
 </resources>

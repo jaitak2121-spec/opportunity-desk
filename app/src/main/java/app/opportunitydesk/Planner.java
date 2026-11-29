@@ -9,6 +9,8 @@ import java.util.List;
 final class Planner {
     record Busy(Instant start, Instant end) {}
     record Step(String label, int minutes) {}
+    record Request(String id, String title, Step step, Instant cutoff) {}
+    record Block(Request request, ZonedDateTime start) {}
 
     static List<Step> steps(String type) {
         return switch (type) {
@@ -30,19 +32,19 @@ final class Planner {
         return new Step("Start with a rough pass: " + next.label(), time);
     }
 
-    static ZonedDateTime firstSlot(ZonedDateTime now, LocalDate deadline, int minutes, List<Busy> busy) {
+    static ZonedDateTime firstSlotBefore(ZonedDateTime now, Instant cutoff, int minutes, List<Busy> busy) {
         ZonedDateTime start = now.withSecond(0).withNano(0);
         start = start.minusMinutes(start.getMinute() % 15);
         if (start.isBefore(now)) start = start.plusMinutes(15);
         for (int day = 0; day < 7; day++) {
             LocalDate date = now.toLocalDate().plusDays(day);
-            if (deadline != null && date.isAfter(deadline)) break;
             ZonedDateTime cursor = date.atTime(9, 0).atZone(now.getZone());
             ZonedDateTime close = date.atTime(21, 0).atZone(now.getZone());
             if (cursor.isBefore(start)) cursor = start;
             while (!cursor.plusMinutes(minutes).isAfter(close)) {
                 Instant from = cursor.toInstant();
                 Instant to = cursor.plusMinutes(minutes).toInstant();
+                if (cutoff != null && to.isAfter(cutoff)) return null;
                 if (busy.stream().noneMatch(event -> event.start().isBefore(to) && event.end().isAfter(from))) {
                     return cursor;
                 }
@@ -50,5 +52,17 @@ final class Planner {
             }
         }
         return null;
+    }
+
+    static List<Block> week(ZonedDateTime now, List<Request> requests, List<Busy> calendar) {
+        var occupied = new java.util.ArrayList<>(calendar);
+        var blocks = new java.util.ArrayList<Block>();
+        for (Request request : requests) {
+            int minutes = request.step().minutes();
+            ZonedDateTime start = firstSlotBefore(now, request.cutoff(), minutes, occupied);
+            blocks.add(new Block(request, start));
+            if (start != null) occupied.add(new Busy(start.toInstant(), start.plusMinutes(minutes).toInstant()));
+        }
+        return blocks;
     }
 }
