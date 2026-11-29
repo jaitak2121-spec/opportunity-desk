@@ -10,4 +10,5 @@
     <string name="checked_official_source">I checked the organizer’s rules and dates</string>
     <string name="busy_weeknights">Weeknights are busy (after 5 PM)</string>
     <string name="busy_weekends">Weekends are busy</string>
+    <string name="voice_auto_start">Start listening when I open the assistant</string>
 </resources>

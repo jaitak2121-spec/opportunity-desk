@@ -33,13 +33,23 @@ final class VoiceInput {
         return SpeechRecognizer.isRecognitionAvailable(context);
     }
 
-    static Intent request(boolean offline) {
+    Intent request(boolean offline) {
         Locale language = Locale.getDefault();
-        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        var prefs = DeskData.prefs(context);
+        String preferred = prefs.getString("speechLanguage", "");
+        var intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en".equals(language.getLanguage())
-                ? language.toLanguageTag() : Locale.US.toLanguageTag())
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, !preferred.isEmpty() ? preferred :
+                "en".equals(language.getLanguage()) ? language.toLanguageTag() : Locale.US.toLanguageTag())
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offline);
+        if (Build.VERSION.SDK_INT >= 33) {
+            var vocabulary = new java.util.ArrayList<String>();
+            for (String term : prefs.getString("speechVocabulary", "").split("[,\\n]")) {
+                if (!term.trim().isEmpty()) vocabulary.add(term.trim());
+            }
+            if (!vocabulary.isEmpty()) intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, vocabulary);
+        }
+        return intent;
     }
 
     void start(boolean local, Listener listener) {

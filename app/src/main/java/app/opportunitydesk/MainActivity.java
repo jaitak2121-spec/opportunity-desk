@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
     private final VoiceInput microphone = new VoiceInput(this);
     private java.util.function.Consumer<Boolean> microphonePermission;
     private java.util.function.Consumer<String> phoneSpeechResult;
+    private boolean phoneSpeechTest;
     private Runnable interruptSpeech;
 
     @Override public void onCreate(Bundle state) {
@@ -71,6 +72,7 @@ public final class MainActivity extends Activity {
         load("checkIns", checkIns);
         load("radarSources", radarSources);
         load("sessions", sessions);
+        phoneSpeechTest = state != null && state.getBoolean("phoneSpeechTest");
         for (JSONObject item : opportunities) if (item.optString("id").isEmpty()) DeskData.touch(item);
         for (JSONObject goal : goals) if (goal.optString("id").isEmpty()) DeskData.touch(goal);
         save("opportunities", opportunities);
@@ -88,6 +90,7 @@ public final class MainActivity extends Activity {
         state.putInt("tab", tab);
         state.putInt("minutes", freeMinutes);
         state.putBoolean("handoffMood", handoffMood);
+        state.putBoolean("phoneSpeechTest", phoneSpeechTest);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -194,6 +197,7 @@ public final class MainActivity extends Activity {
     private void showToday() {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
         addButton(page, "Talk to Desk Assistant", true, () -> showAssistant("", false));
+        addButton(page, "Voice setup", false, this::showVoiceSetup);
         addButton(page, "Plan the next 7 days", false, this::showWeek);
         addButton(page, "Deadline rescue", false, this::chooseDeadlineRescue);
         opportunities.stream().filter(this::active).filter(item -> missedPrep(item) > 0).findFirst().ifPresent(item -> {
@@ -1265,8 +1269,10 @@ public final class MainActivity extends Activity {
             String phrase = VoiceInput.firstWords(words);
             var callback = phoneSpeechResult;
             phoneSpeechResult = null;
+            boolean test = phoneSpeechTest;
+            phoneSpeechTest = false;
             if (callback != null) callback.accept(phrase);
-            else showAssistant(phrase, !phrase.isEmpty());
+            else if (!test || !phrase.isEmpty()) showAssistant(phrase, !phrase.isEmpty(), test);
             return;
         }
         if ((request != 11 && request != 12) || result != RESULT_OK || data == null || data.getData() == null) return;
@@ -1306,24 +1312,59 @@ public final class MainActivity extends Activity {
 
     private record AssistantReply(String answer, String actionLabel, Runnable action) {}
 
+    private void showVoiceSetup() {
+        var form = dialogBody();
+        var prefs = getPreferences(MODE_PRIVATE);
+        String[] languages = {"Phone default", "English (India)", "English (US)", "English (UK)"};
+        String[] tags = {"", "en-IN", "en-US", "en-GB"};
+        var language = select(form, "Speech language", languages, index(tags, prefs.getString("speechLanguage", "")));
+        var words = field(form, "Names or phrases to recognize, separated by commas", prefs.getString("speechVocabulary", ""));
+        var auto = new android.widget.CheckBox(this);
+        auto.setText(R.string.voice_auto_start);
+        auto.setChecked(prefs.getBoolean("speechAutoStart", false));
+        form.addView(auto);
+        addText(form, "Try a sample phrase to see what the recognizer hears. You can tune the language and words here. Audio samples and voiceprints aren’t saved.", 15, MUTED, false);
+        var dialog = formDialog("Voice setup", form);
+        java.util.function.BooleanSupplier save = () -> {
+            if (value(words).length() > 400) {
+                words.setError("Use up to 400 characters.");
+                return false;
+            }
+            prefs.edit().putString("speechLanguage", tags[language.getSelectedItemPosition()])
+                .putString("speechVocabulary", value(words)).putBoolean("speechAutoStart", auto.isChecked()).apply();
+            return true;
+        };
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> { if (save.getAsBoolean()) dialog.dismiss(); });
+        addButton(form, "Test my voice", true, () -> {
+            if (!save.getAsBoolean()) return;
+            dialog.dismiss();
+            showAssistant("", false, true);
+        });
+    }
+
     private void showAssistant(String prompt, boolean answerNow) {
+        showAssistant(prompt, answerNow, false);
+    }
+
+    private void showAssistant(String prompt, boolean answerNow, boolean microphoneTest) {
         LinearLayout content = dialogBody();
-        TextView status = addText(content, "Tap Speak, then ask a question.", 16, TEAL, true);
+        TextView status = addText(content, microphoneTest ? "Try saying “Hey, bro, open my notes.”" :
+            "Tap Speak, then ask a question.", 16, TEAL, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button speak = button("Speak", true, () -> {});
         content.addView(speak);
         Button handsFree = button("Start hands-free", false, () -> {});
-        content.addView(handsFree);
+        if (!microphoneTest) content.addView(handsFree);
         EditText question = field(content, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        addText(content, "“Remember this…” · “Research this hackathon…” · “What’s due?”", 14, MUTED, false);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Desk Assistant").setView(scroll(content))
+        if (!microphoneTest) addText(content, "“Remember this…” · “Research this hackathon…” · “What’s due?”", 14, MUTED, false);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(microphoneTest ? "Microphone test" : "Desk Assistant").setView(scroll(content))
             .setNegativeButton("Close", null).create();
         LinearLayout answer = column();
         Button fallback = button("Use phone speech screen", false, () -> {});
         fallback.setVisibility(View.GONE);
-        var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer, handsFree);
-        addButton(content, "Ask", false, () -> {
+        var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer, handsFree, microphoneTest);
+        if (!microphoneTest) addButton(content, "Ask", false, () -> {
             if (required(question)) speech.handle(value(question), false);
         });
         content.addView(fallback);
@@ -1331,7 +1372,7 @@ public final class MainActivity extends Activity {
         fallback.setOnClickListener(view -> speech.openPhoneSpeech());
         handsFree.setOnClickListener(view -> speech.toggleHandsFree());
         content.addView(answer);
-        addButton(content, "Research setup", false, () -> {
+        if (!microphoneTest) addButton(content, "Research setup", false, () -> {
             speech.stopHandsFree("Voice paused for research setup.");
             showResearchSetup();
         });
@@ -1346,7 +1387,10 @@ public final class MainActivity extends Activity {
             microphonePermission = null;
             phoneSpeechResult = null;
         });
-        if (answerNow) speech.handle(prompt, true);
+        if (answerNow && microphoneTest) speech.result(prompt);
+        else if (answerNow) speech.handle(prompt, true);
+        else if (microphoneTest) speech.listen();
+        else if (prompt.isEmpty() && getPreferences(MODE_PRIVATE).getBoolean("speechAutoStart", false)) speech.toggleHandsFree();
     }
 
     private final class AssistantSpeech implements VoiceInput.Listener {
@@ -1357,6 +1401,7 @@ public final class MainActivity extends Activity {
         final Button fallback;
         final LinearLayout answer;
         final Button handsFreeButton;
+        final boolean microphoneTest;
         final Runnable listenAgain = this::listen;
         boolean useSystem;
         boolean handsFree;
@@ -1367,7 +1412,7 @@ public final class MainActivity extends Activity {
         ResearchClient.Answer lastResearch;
 
         AssistantSpeech(AlertDialog dialog, EditText question, TextView status, Button speak,
-                        Button fallback, LinearLayout answer, Button handsFreeButton) {
+                        Button fallback, LinearLayout answer, Button handsFreeButton, boolean microphoneTest) {
             this.dialog = dialog;
             this.question = question;
             this.status = status;
@@ -1375,6 +1420,7 @@ public final class MainActivity extends Activity {
             this.fallback = fallback;
             this.answer = answer;
             this.handsFreeButton = handsFreeButton;
+            this.microphoneTest = microphoneTest;
         }
 
         void reset(String message) {
@@ -1449,7 +1495,7 @@ public final class MainActivity extends Activity {
 
         void openPhoneSpeech() {
             if (handsFree) stopHandsFree("Hands-free requires an in-app speech recognizer. You can speak one question at a time.");
-            Intent intent = VoiceInput.request(false)
+            Intent intent = microphone.request(false)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
             if (intent.resolveActivity(getPackageManager()) == null) {
                 failed("No speech screen is installed. Enable a speech recognition service or use your keyboard’s microphone.");
@@ -1460,9 +1506,11 @@ public final class MainActivity extends Activity {
                 try {
                     status("Listening through your phone’s speech screen…");
                     phoneSpeechResult = this::result;
+                    phoneSpeechTest = microphoneTest;
                     startActivityForResult(intent, 13);
                 } catch (android.content.ActivityNotFoundException | SecurityException error) {
                     phoneSpeechResult = null;
+                    phoneSpeechTest = false;
                     failed("Couldn’t open phone speech. Use your keyboard’s microphone or type your question.");
                 }
             }, () -> stopHandsFree("Voice session stopped."));
@@ -1477,6 +1525,10 @@ public final class MainActivity extends Activity {
                 return;
             }
             question.setText(words);
+            if (microphoneTest) {
+                reset("Test complete. Check the words shown below.");
+                return;
+            }
             handle(words, true);
         }
 
@@ -1488,9 +1540,14 @@ public final class MainActivity extends Activity {
                 && message.startsWith("English speech")) useSystem = true;
         }
 
-        void handle(String prompt, boolean spoken) {
+        void handle(String words, boolean spoken) {
             if (researching) return;
+            String prompt = AssistantCommand.withoutGreeting(words);
             reset(spoken ? "Question recognized." : "");
+            if (prompt.isEmpty()) {
+                respond("What would you like me to do?", spoken, null);
+                return;
+            }
             if (prompt.trim().toLowerCase(java.util.Locale.ROOT).replaceFirst("[.!?]+$", "")
                 .matches("stop hands[ -]free|stop listening|end voice session")) {
                 stopHandsFree("Hands-free stopped.");

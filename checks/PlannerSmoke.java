@@ -34,6 +34,8 @@ public final class PlannerSmoke {
         check(AssistantCommand.noteText("I think I might remember this").isEmpty(), "casual speech is not a note");
         check(AssistantCommand.research("Research the hackathon eligibility"), "explicit research");
         check(!AssistantCommand.research("Read my private notes"), "unsupported text does not go to research");
+        check(AssistantCommand.withoutGreeting("Hey, bro, remember this: prepare a pitch").equals("remember this: prepare a pitch"), "foreground spoken greeting");
+        check(AssistantCommand.parse("Hey, bro, what is due?").kind() == AssistantCommand.Kind.DEADLINES, "greeting before planner command");
         check(AssistantCommand.parse("Which hackathon should I pick?").kind() == AssistantCommand.Kind.COMPARE, "voice comparison");
         check(AssistantCommand.parse("I missed a prep session").kind() == AssistantCommand.Kind.RESCUE, "voice rescue");
         check(OpportunityAdvice.preference("Weeknights are busy").weeknightsBusy(), "remember weeknights");

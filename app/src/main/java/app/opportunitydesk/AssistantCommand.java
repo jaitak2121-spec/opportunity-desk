@@ -9,6 +9,11 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|note this)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
+    private static final Pattern GREETING = Pattern.compile("(?i)^hey[, ]+bro(?:[,.:!? ]+|$)");
+
+    static String withoutGreeting(String input) {
+        return GREETING.matcher(input.trim()).replaceFirst("");
+    }
 
     static String noteText(String words) {
         var match = NOTE.matcher(words.trim());
@@ -26,7 +31,7 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     }
 
     static AssistantCommand parse(String input) {
-        String text = input.toLowerCase(Locale.ROOT).replace('’', '\'');
+        String text = withoutGreeting(input).toLowerCase(Locale.ROOT).replace('’', '\'');
         int minutes = number(MINUTES, text);
         if (minutes == 0 && (text.contains("one hour") || text.contains("an hour") || text.contains("1 hour"))) minutes = 60;
         int mood = number(MOOD, text);
