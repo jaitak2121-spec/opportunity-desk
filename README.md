@@ -17,6 +17,9 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
 - In **Check-in**, optionally record mood, energy, and a note. You can review, edit, or delete past entries.
 - In **Today → Talk to Desk Assistant**, tap **Speak**, allow microphone access if prompted, and wait for **Listening… speak now**. Try “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” The assistant reads from your local planner. Voice input uses on-device recognition when available. If you choose your phone’s speech service, it may use the internet. Spoken replies use an installed offline English voice. If speech recognition is unavailable, use your keyboard’s microphone or type in the same panel.
+- Tap **Start hands-free** for follow-up turns while the assistant is open. It waits until its answer finishes speaking before listening again. **Stop hands-free**, closing the panel, leaving the app, or a speech timeout ends the session. Devices that only offer a separate phone speech screen can still use one-turn voice input.
+- Say **“Remember this: bring my project notes”** to save an editable text note. **“Save that”** saves the previous answer or an unrecognized question shown in the panel. Open **Saved → Voice notes** to edit or delete notes. Opportunity Desk does not store microphone audio. Voice notes stay on Android.
+- Once research is connected, try **“Research this hackathon: [name or URL]. Verify the deadline and estimate how much prep I need.”** The assistant searches the web, reads back its conclusion, and shows clickable sources. You can save the answer, choose a source for an opportunity draft, or check your calendar. Calendar checks stay on the phone. Review the organizer’s deadline before saving it.
 
 The app stores entries on your device and requires no account or model API. Calendar blocks use your phone's local time and use the day before a cutoff when its exact time is unknown. Radar requests the source URLs you add and checks them approximately every six hours, subject to Android scheduling. It compares text around a phrase on static pages. Feed format filters use words in the title or description.
 
@@ -34,6 +37,16 @@ Handoff is an explicit file transfer. Imports keep the newer version of each ite
 2. Open RustDesk on your laptop. Follow the [macOS setup guide](https://rustdesk.com/docs/en/client/mac/) if you need to grant screen recording and keyboard or mouse access.
 3. On Android, open **Today → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also ask Desk Assistant “Connect to my laptop.”
 4. Approve the connection or authenticate in RustDesk. Opportunity Desk only stores the laptop ID locally. RustDesk handles authentication and the remote session.
+
+## Web research setup
+
+Hands-free voice and notes work separately from web research. To enable web research, run the private server included in the desktop ZIP (or `desktop/research_server.py` from the repository). It requires Python 3.9+ and an [OpenAI API key](https://developers.openai.com/api/docs/quickstart) with API usage enabled.
+
+1. From the extracted ZIP folder, run `python3 research_server.py --interactive`. Enter the API key at the hidden prompt. Copy the separate phone access token printed in Terminal. Keep the server running.
+2. Make the server available to your phone over private HTTPS. If both devices already use Tailscale, one option is [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve). In another Terminal window, run `tailscale serve 8765` and keep it running. Use the HTTPS address it prints, with `/research` appended. This is a private tailnet service.
+3. In Android, open **Today → Talk to Desk Assistant → Research setup**, then enter that full HTTPS address and the phone access token. Ask **“Research…”** or **“Look up…”** to start a web search.
+
+The OpenAI API key stays on the server. The Android app encrypts its separate access token. It sends the research text and relevant recent web context only, without attaching calendar events, mood entries, local notes, or audio. OpenAI API calls can incur separate usage charges. For unattended server use, supply `OPENAI_API_KEY` and a random `DESK_RESEARCH_TOKEN` through the server’s environment. `DESK_RESEARCH_MODEL` can override the default web-search model.
 
 ## Build
 
