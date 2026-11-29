@@ -2,11 +2,30 @@ import AppKit
 import AVFoundation
 import EventKit
 import LocalAuthentication
+import QuartzCore
 import Speech
 import UniformTypeIdentifiers
 
 final class DeskWindow: NSWindow {
     override var canBecomeKey: Bool { true }
+}
+
+final class VoicePanel: NSView {
+    override func makeBackingLayer() -> CALayer {
+        let layer = CAGradientLayer()
+        layer.colors = [NSColor(srgbRed: 0.13, green: 0.10, blue: 0.21, alpha: 1).cgColor,
+                        NSColor(srgbRed: 0.27, green: 0.20, blue: 0.42, alpha: 1).cgColor]
+        layer.startPoint = CGPoint(x: 0, y: 1)
+        layer.endPoint = CGPoint(x: 1, y: 0)
+        return layer
+    }
+}
+
+final class DeskSurface: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
 }
 
 @MainActor
@@ -42,10 +61,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var runningShortcut = false
     private var timers: [Timer] = []
     private var window: NSWindow?
-    private let status = NSTextField(labelWithString: "Microphone off")
+    private let status = NSTextField(wrappingLabelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
-    private let reply = NSTextField(wrappingLabelWithString: "Plan your day, remember a note, or set a timer.")
+    private let reply = NSTextView()
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
+    private let railInk = NSColor(srgbRed: 0.13, green: 0.10, blue: 0.21, alpha: 1)
+    private let railTint = NSColor(srgbRed: 0.92, green: 0.87, blue: 1, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.delegate = self
@@ -85,49 +106,159 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     func windowDidMiniaturize(_ notification: Notification) { stop("Microphone off · window minimized") }
     func applicationDidHide(_ notification: Notification) { stop("Microphone off · app hidden") }
 
-    func verifyWindow() -> Bool {
+    func verifyWindow(snapshot: String? = nil) -> Bool {
         buildWindow()
-        return window?.title == "Desk Assistant" && listen.title == "Start listening"
+        guard let window, let content = window.contentView, window.title == "Desk Assistant", listen.title == "Start listening" else {
+            return false
+        }
+        if let snapshot {
+            content.layoutSubtreeIfNeeded()
+            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return false }
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+            do { try png.write(to: URL(fileURLWithPath: snapshot)) } catch { return false }
+        }
+        return true
     }
 
     private func buildWindow() {
         guard window == nil else { return }
-        let frame = NSRect(x: 0, y: 0, width: 570, height: 400)
+        let frame = NSRect(x: 0, y: 0, width: 750, height: 470)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Desk Assistant"
-        window.minSize = NSSize(width: 530, height: 360)
+        window.minSize = NSSize(width: 650, height: 400)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let root = NSView(frame: frame)
+        let root = DeskSurface(frame: frame)
+        let sidebar = VoicePanel()
+        sidebar.wantsLayer = true
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sidebar)
+        let symbol = NSImageView(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) ?? NSImage(size: .zero))
+        symbol.symbolConfiguration = .init(pointSize: 26, weight: .medium)
+        symbol.contentTintColor = railTint
+        symbol.translatesAutoresizingMaskIntoConstraints = false
+        symbol.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        symbol.heightAnchor.constraint(equalToConstant: 42).isActive = true
         let title = NSTextField(labelWithString: "Desk Assistant")
-        title.font = .systemFont(ofSize: 28, weight: .bold)
-        status.textColor = .systemTeal
-        status.font = .systemFont(ofSize: 16, weight: .semibold)
+        title.font = .systemFont(ofSize: 25, weight: .bold)
+        title.textColor = .white
+        status.textColor = railTint
+        status.font = .systemFont(ofSize: 13, weight: .medium)
+        status.setAccessibilityLabel("Microphone status")
+        listen.imagePosition = .imageLeading
+        listen.isBordered = false
+        listen.wantsLayer = true
+        listen.layer?.cornerRadius = 12
+        listen.layer?.backgroundColor = railTint.cgColor
+        listen.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        setListenButton(active: false)
+        let plan = NSButton(title: "Start my day", target: self, action: #selector(showToday))
+        plan.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
+        plan.imagePosition = .imageLeading
+        let attach = NSButton(title: "Attach plan", target: self, action: #selector(attachPlan))
+        attach.image = NSImage(systemSymbolName: "paperclip", accessibilityDescription: nil)
+        attach.imagePosition = .imageLeading
+        for item in [plan, attach] {
+            item.isBordered = false
+            item.contentTintColor = railTint
+            item.alignment = .left
+            item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                .foregroundColor: railTint, .font: NSFont.systemFont(ofSize: 14, weight: .medium)
+            ])
+            item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
+        }
+        let rail = NSStackView(views: [symbol, title, status, listen, plan, attach])
+        rail.orientation = .vertical
+        rail.alignment = .leading
+        rail.spacing = 12
+        rail.setCustomSpacing(20, after: status)
+        rail.setCustomSpacing(17, after: listen)
+        rail.setCustomSpacing(4, after: plan)
+        rail.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(rail)
+
+        let responseTitle = NSTextField(labelWithString: "Response")
+        responseTitle.font = .systemFont(ofSize: 28, weight: .bold)
+        let responseArea = NSScrollView()
+        responseArea.borderType = .noBorder
+        responseArea.hasVerticalScroller = true
+        responseArea.autohidesScrollers = true
+        responseArea.drawsBackground = true
+        responseArea.backgroundColor = .textBackgroundColor
+        responseArea.wantsLayer = true
+        responseArea.layer?.cornerRadius = 14
+        responseArea.layer?.borderWidth = 1
+        responseArea.layer?.borderColor = NSColor.separatorColor.cgColor
+        reply.isEditable = false
+        reply.isSelectable = true
+        reply.drawsBackground = false
+        reply.isRichText = false
+        reply.textContainerInset = NSSize(width: 13, height: 14)
+        reply.isVerticallyResizable = true
+        reply.isHorizontallyResizable = false
+        reply.autoresizingMask = [.width]
+        reply.textContainer?.widthTracksTextView = true
+        reply.setAccessibilityLabel("Assistant response")
+        responseArea.documentView = reply
+
         heard.textColor = .secondaryLabelColor
-        reply.font = .systemFont(ofSize: 17)
-        reply.maximumNumberOfLines = 7
+        heard.font = .systemFont(ofSize: 13)
+        heard.maximumNumberOfLines = 3
+        heard.isHidden = true
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
         let help = NSButton(title: "Commands", target: self, action: #selector(showHelp))
-        let plan = NSButton(title: "Start my day", target: self, action: #selector(showToday))
-        let attach = NSButton(title: "Attach plan", target: self, action: #selector(attachPlan))
-        let buttons = NSStackView(views: [listen, plan, attach, setup, help])
-        buttons.spacing = 10
-        let stack = NSStackView(views: [title, status, buttons, heard, reply])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 18
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(stack)
+        for item in [setup, help] {
+            item.isBordered = false
+            item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                .foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)
+            ])
+            item.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            item.widthAnchor.constraint(greaterThanOrEqualToConstant: 74).isActive = true
+        }
+        let top = NSStackView(views: [responseTitle, NSView(), setup, help])
+        top.alignment = .centerY
+        top.spacing = 8
+        let workspace = NSStackView(views: [top, heard, responseArea])
+        workspace.orientation = .vertical
+        workspace.alignment = .leading
+        workspace.spacing = 15
+        workspace.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(workspace)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 28),
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
-            heard.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
-            reply.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor)
+            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 222),
+            rail.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 25),
+            rail.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -22),
+            rail.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 30),
+            status.widthAnchor.constraint(lessThanOrEqualTo: rail.widthAnchor),
+            listen.widthAnchor.constraint(equalTo: rail.widthAnchor),
+            workspace.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 24),
+            workspace.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            workspace.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
+            workspace.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
+            top.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            heard.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            responseArea.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            responseArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 180)
         ])
         window.contentView = root
+        window.initialFirstResponder = listen
         window.center()
         self.window = window
+        setReply("Try “Start my day” for your schedule and priorities, or “Continue my portfolio” to pick up a saved project.")
+    }
+
+    private func setListenButton(active: Bool) {
+        let label = active ? "Stop listening" : "Start listening"
+        listen.attributedTitle = NSAttributedString(string: label, attributes: [
+            .foregroundColor: railInk, .font: NSFont.systemFont(ofSize: 14, weight: .semibold)
+        ])
+        listen.image = NSImage(systemSymbolName: active ? "stop.circle" : "mic", accessibilityDescription: nil)
+        listen.contentTintColor = railInk
+        listen.setAccessibilityLabel(label)
     }
 
     private func showWindow() {
@@ -437,7 +568,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         pending = nil
         active = true
         voiceTest = test
-        listen.title = "Stop listening"
+        setListenButton(active: true)
         status.stringValue = "Checking speech permissions…"
         requestingPermission = true
         SFSpeechRecognizer.requestAuthorization { [weak self] permission in
@@ -508,7 +639,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                     }
                     if self.transcript != words {
                         self.transcript = words
-                        if capture == nil { self.heard.stringValue = "Heard: " + words }
+                        if capture == nil { self.setHeard(words) }
                         self.silence?.invalidate()
                         self.silence = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { [weak self] _ in
                             DispatchQueue.main.async {
@@ -566,7 +697,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         wake = nil
         stopCapture()
         speaker.stopSpeaking(at: .immediate)
-        listen.title = "Start listening"
+        setListenButton(active: false)
         status.stringValue = message
     }
 
@@ -576,7 +707,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         stopCapture()
         if voiceTest {
             stop("Test complete · microphone off")
-            heard.stringValue = "Heard: " + words
+            setHeard(words)
             setReply("Check the words above. You can adjust the language or vocabulary in Voice setup.")
             return
         }
@@ -589,7 +720,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func runTurn(_ words: String) {
-        heard.stringValue = "Heard: " + words
+        setHeard(words)
         let command = DeskCommand.parse(words)
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
@@ -597,7 +728,19 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         handle(command)
     }
 
-    private func setReply(_ message: String) { reply.stringValue = message }
+    private func setHeard(_ message: String) {
+        heard.stringValue = "Heard: " + message
+        heard.isHidden = message.isEmpty
+    }
+
+    private func setReply(_ message: String) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 5
+        reply.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [
+            .font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph
+        ]))
+        reply.scrollRangeToVisible(NSRange(location: 0, length: 0))
+    }
 
     private func say(_ message: String) {
         stopCapture()
@@ -915,8 +1058,9 @@ enum DeskAssistantApp {
         }
         let app = NSApplication.shared
         let delegate = DeskAssistant()
-        if CommandLine.arguments.contains("--self-test-window") {
-            precondition(delegate.verifyWindow())
+        if let check = CommandLine.arguments.firstIndex(of: "--self-test-window") {
+            let snapshot = CommandLine.arguments.dropFirst(check + 1).first
+            precondition(delegate.verifyWindow(snapshot: snapshot))
             print("Mac assistant window built with microphone off.")
             return
         }

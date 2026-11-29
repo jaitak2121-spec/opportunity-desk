@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.CalendarContract;
 import android.view.View;
+import android.view.Gravity;
 import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -38,11 +39,15 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER = 0xfff7f5ef;
-    private static final int INK = 0xff192d29;
-    private static final int MUTED = 0xff51655f;
-    private static final int TEAL = 0xff14665b;
-    private static final int MINT = 0xffdcece4;
+    private static final int PAPER = 0xfff7f6fa;
+    private static final int INK = 0xff242034;
+    private static final int MUTED = 0xff625c70;
+    private static final int ACCENT = 0xff5e46a1;
+    private static final int TINT = 0xffeee8fc;
+    private static final int BORDER = 0xffe7e2ef;
+    private static final int STUDIO = 0xff211a35;
+    private static final int STUDIO_END = 0xff43336c;
+    private static final int STUDIO_TEXT = 0xffe7ddf9;
     private static final Pattern URL = Pattern.compile("https?://[^\\s<>]+", Pattern.CASE_INSENSITIVE);
     private static final String[] TABS = {"Today", "Saved", "Goals", "Check-in"};
     private static final String[] TYPES = {"Hackathon", "Internship", "Scholarship", "Other"};
@@ -56,6 +61,8 @@ public final class MainActivity extends Activity {
     private final List<JSONObject> targets = new ArrayList<>();
     private final List<JSONObject> focus = new ArrayList<>();
     private LinearLayout page;
+    private ScrollView pageScroll;
+    private int renderedTab = -1;
     private int tab;
     private int freeMinutes = 30;
     private Runnable afterCalendarPermission;
@@ -210,6 +217,8 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        int scrollY = pageScroll != null && tab == renderedTab ? pageScroll.getScrollY() : 0;
+        renderedTab = tab;
         LinearLayout root = column();
         root.setBackgroundColor(PAPER);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -219,26 +228,41 @@ public final class MainActivity extends Activity {
             }
             return insets;
         });
+        root.addView(masthead());
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        pageScroll = scroll;
         page = column();
-        page.setPadding(dp(22), dp(24), dp(22), dp(18));
+        page.setPadding(dp(20), dp(12), dp(20), dp(24));
         scroll.addView(page);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout nav = new LinearLayout(this);
-        nav.setPadding(dp(8), dp(4), dp(8), dp(5));
+        nav.setBackgroundColor(Color.WHITE);
+        nav.setPadding(dp(12), dp(7), dp(12), dp(7));
+        var glyphs = new DeskIcon.Glyph[]{DeskIcon.Glyph.TODAY, DeskIcon.Glyph.SAVED,
+            DeskIcon.Glyph.GOALS, DeskIcon.Glyph.CHECK_IN};
         for (int i = 0; i < TABS.length; i++) {
             int destination = i;
-            Button item = button(TABS[i], i == tab, () -> {
+            Button item = button(TABS[i], false, () -> {
                 tab = destination;
                 render();
             });
             item.setSelected(i == tab);
-            item.setPadding(dp(4), 0, dp(4), 0);
+            int color = i == tab ? ACCENT : MUTED;
+            item.setTextColor(color);
+            item.setTextSize(12);
+            item.setCompoundDrawablesWithIntrinsicBounds(null, icon(glyphs[i], 19, color), null, null);
+            item.setCompoundDrawablePadding(dp(4));
+            item.setBackground(pressable(i == tab ? TINT : Color.WHITE, 14, 0));
+            item.setPadding(dp(3), dp(8), dp(3), dp(7));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
             params.setMargins(dp(3), 0, dp(3), 0);
             nav.addView(item, params);
         }
+        var divider = new View(this);
+        divider.setBackgroundColor(BORDER);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         root.addView(nav);
         setContentView(root);
         switch (tab) {
@@ -247,56 +271,97 @@ public final class MainActivity extends Activity {
             case 3 -> showCheckIn();
             default -> showToday();
         }
+        if (scrollY > 0) scroll.post(() -> scroll.scrollTo(0, scrollY));
+    }
+
+    private LinearLayout masthead() {
+        var header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(7), dp(16), dp(3));
+        var mark = new android.widget.ImageView(this);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mark.setImageDrawable(icon(DeskIcon.Glyph.SPARK, 21, Color.WHITE));
+        mark.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        mark.setBackground(surface(STUDIO, 12, 0));
+        header.addView(mark, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        var name = new TextView(this);
+        name.setText(R.string.app_name);
+        name.setTextColor(INK);
+        name.setTextSize(16);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        var nameLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        nameLayout.leftMargin = dp(10);
+        header.addView(name, nameLayout);
+        var settings = new android.widget.ImageButton(this);
+        settings.setContentDescription(getString(R.string.desk_settings));
+        settings.setImageDrawable(icon(DeskIcon.Glyph.SETTINGS, 21, ACCENT));
+        settings.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        settings.setBackground(pressable(Color.WHITE, 14, BORDER));
+        settings.setOnClickListener(view -> showDeskSettings());
+        header.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return header;
+    }
+
+    private void showDeskSettings() {
+        boolean alerts = getPreferences(MODE_PRIVATE).getBoolean("focusAlerts", false);
+        String[] options = {"Voice setup", "Assistant preferences", "Remote laptop",
+            alerts ? "Turn off calendar conflict alerts" : "Enable calendar conflict alerts"};
+        Runnable[] actions = {this::showVoiceSetup, this::showPreferences, this::showRemoteLaptop, () -> setCalendarAlerts(!alerts)};
+        new AlertDialog.Builder(this).setTitle(R.string.desk_settings).setItems(options, (dialog, which) -> actions[which].run())
+            .setNegativeButton("Close", null).show();
     }
 
     private void showToday() {
-        heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
-        addButton(page, "Start my day", true, this::showMorning);
-        addButton(page, "Plan my day", false, this::showDailyPlan);
-        boolean alerting = getPreferences(MODE_PRIVATE).getBoolean("focusAlerts", false);
-        addButton(page, alerting ? "Turn off calendar conflict alerts" : "Enable calendar conflict alerts", false,
-            () -> setCalendarAlerts(!alerting));
-        addButton(page, "Targets and progress", false, this::showTargets);
-        if (!focus.isEmpty()) addButton(page, "Tracked focus blocks", false, this::showFocusBlocks);
-        var conflicts = calendarConflicts(ZonedDateTime.now());
+        var now = ZonedDateTime.now();
+        heading("Today", now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
+        addAssistantPanel();
+        showActiveSession();
+        var conflicts = calendarConflicts(now);
         if (!conflicts.isEmpty()) {
-            var warning = card(page, MINT);
+            var warning = card(page, TINT);
             addText(warning, conflicts.size() + (conflicts.size() == 1 ? " focus block overlaps your calendar."
                 : " focus blocks overlap your calendar."), 16, INK, true);
             addButton(warning, "Review replacement times", false, this::showCalendarConflicts);
         }
-        addButton(page, "Talk to Desk Assistant", false, () -> showAssistant("", false));
-        addButton(page, "Voice setup", false, this::showVoiceSetup);
-        addButton(page, "Plan the next 7 days", false, this::showWeek);
-        addButton(page, "Deadline rescue", false, this::chooseDeadlineRescue);
         opportunities.stream().filter(this::active).filter(item -> missedPrep(item) > 0).findFirst().ifPresent(item -> {
-            var alert = card(page, MINT);
+            var alert = card(page, TINT);
             addText(alert, "Prep plan slipped", 18, INK, true);
             addText(alert, item.optString("title") + " has a prep block with no progress logged.", 15, MUTED, false);
             addButton(alert, "Review deadline rescue", false, () -> showDeadlineRescue(item));
         });
-        addButton(page, "Remote laptop", false, this::showRemoteLaptop);
-        showActiveSession();
-        addButton(page, "Available time · " + freeMinutes + " min", false, () -> {
-            String[] options = {"15 minutes", "30 minutes", "60 minutes", "120 minutes"};
-            int[] values = {15, 30, 60, 120};
-            new AlertDialog.Builder(this).setTitle("How much time do you have?")
-                .setItems(options, (dialog, which) -> { freeMinutes = values[which]; render(); }).show();
-        });
+        section(page, "Targets and progress");
+        var metrics = new LinearLayout(this);
+        metrics.setBaselineAligned(false);
+        metrics.setOrientation(roomForCompactColumns() ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        addTargetTile(metrics, now, false);
+        addTargetTile(metrics, now, true);
+        page.addView(metrics);
+
+        var planning = card(page, Color.WHITE);
+        addText(planning, "Planning", 20, INK, true);
+        var shortcuts = actionRow(planning);
+        addCompactAction(shortcuts, "Plan my day", DeskIcon.Glyph.TODAY, this::showDailyPlan);
+        addCompactAction(shortcuts, "Next 7 days", DeskIcon.Glyph.WEEK, this::showWeek);
+        addCompactAction(planning, "Deadline rescue", DeskIcon.Glyph.CLOCK, this::chooseDeadlineRescue);
+        if (!focus.isEmpty()) addCompactAction(planning, "Tracked focus blocks", DeskIcon.Glyph.GOALS, this::showFocusBlocks);
+
         JSONObject latest = todayCheckIn();
-        boolean checkedToday = latest != null;
-        int energy = checkedToday ? latest.optInt("energy", 3) : 3;
-        addText(page, checkedToday ? "Today's energy · " + energy + "/5" : "Add a check-in to tailor today's plan.", 15, MUTED, false);
+        int energy = latest == null ? 3 : latest.optInt("energy", 3);
+        section(page, "Next step");
+        var controls = actionRow(page);
+        addCompactAction(controls, "Time · " + freeMinutes + " min", DeskIcon.Glyph.CLOCK, this::chooseFreeTime);
+        addCompactAction(controls, latest == null ? "Check in" : "Energy · " + energy + "/5",
+            DeskIcon.Glyph.CHECK_IN, () -> { tab = 3; render(); });
         JSONObject choice = suggestedOpportunity();
         if (choice == null) {
-            LinearLayout card = card(page, MINT);
+            LinearLayout card = card(page, TINT);
             addText(card, "Make room for an opportunity", 23, INK, true);
             addText(card, "Share a link from another app or save one here to get a prep checklist.", 16, MUTED, false);
             addButton(card, "Save an opportunity", true, () -> opportunityForm(null, "", ""));
         } else {
             Planner.Step next = nextStep(choice);
             Planner.Step recommendation = Planner.fit(next, freeMinutes, energy);
-            LinearLayout card = card(page, MINT);
+            LinearLayout card = card(page, TINT);
             addText(card, choice.optString("title"), 24, INK, true);
             addText(card, recommendation.label() + " · " + recommendation.minutes() + " min", 17, INK, false);
             addText(card, deadlineLabel(choice), 14, MUTED, false);
@@ -305,22 +370,88 @@ public final class MainActivity extends Activity {
                 () -> startSession(choice, next, recommendation, false));
             addButton(card, "Open prep checklist", false, () -> opportunityDetails(choice));
         }
-        if (!goals.isEmpty()) {
-            addText(page, "This week", 23, INK, true);
-            for (JSONObject goal : goals) {
-                if (goal.optBoolean("done")) continue;
-                LinearLayout card = card(page, Color.WHITE);
-                addText(card, goal.optString("title"), 19, INK, true);
-                addText(card, goal.optString("week"), 16, MUTED, false);
-                Planner.Step next = goalStep(goal);
-                Planner.Step step = Planner.fit(next, freeMinutes, energy);
-                addButton(card, "Plan a work session", false, () -> {
-                    planBlock(goal.optString("title"), null, step);
-                });
-                addButton(card, "Start " + step.minutes() + "-minute session", false, () -> startSession(goal, next, step, true));
-                break;
-            }
+        var goal = goals.stream().filter(item -> !item.optBoolean("done")).findFirst().orElse(null);
+        if (goal != null) {
+            section(page, "Weekly goal");
+            LinearLayout card = card(page, Color.WHITE);
+            addText(card, goal.optString("title"), 19, INK, true);
+            addText(card, goal.optString("week"), 16, MUTED, false);
+            Planner.Step next = goalStep(goal);
+            Planner.Step step = Planner.fit(next, freeMinutes, energy);
+            addButton(card, "Plan a work session", false, () -> planBlock(goal.optString("title"), null, step));
+            addButton(card, "Start " + step.minutes() + "-minute session", false, () -> startSession(goal, next, step, true));
         }
+    }
+
+    private void addAssistantPanel() {
+        var panel = card(page, STUDIO);
+        var gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{STUDIO, STUDIO_END});
+        gradient.setCornerRadius(dp(23));
+        panel.setBackground(gradient);
+        var top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        var copy = column();
+        addText(copy, "Desk Assistant", 25, Color.WHITE, true);
+        addText(copy, "Ask about your schedule, priorities, or focus time.", 15, STUDIO_TEXT, false);
+        top.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        var symbol = new android.widget.ImageView(this);
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        symbol.setImageDrawable(icon(DeskIcon.Glyph.SPARK, 29, 0xffe9dcff));
+        symbol.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        symbol.setBackground(surface(0x30ffffff, 19, 0x40ffffff));
+        var symbolParams = new LinearLayout.LayoutParams(dp(56), dp(56));
+        symbolParams.leftMargin = dp(10);
+        top.addView(symbol, symbolParams);
+        panel.addView(top);
+        var actions = actionRow(panel, roomForCompactColumns());
+        var talk = button("Talk to assistant", true, () -> showAssistant("", false));
+        talk.setTextColor(STUDIO);
+        talk.setBackground(pressable(0xffeaddff, 13, 0));
+        talk.setPadding(dp(6), dp(8), dp(6), dp(8));
+        addAction(actions, talk);
+        var morning = button("Start my day", false, this::showMorning);
+        morning.setTextColor(Color.WHITE);
+        morning.setBackground(pressable(0x18ffffff, 13, 0x62ffffff));
+        morning.setPadding(dp(6), dp(8), dp(6), dp(8));
+        addAction(actions, morning);
+    }
+
+    private void addTargetTile(LinearLayout group, ZonedDateTime now, boolean weekly) {
+        var period = Progress.period(now.toLocalDate(), now.getZone(), weekly);
+        var target = targetFor(period);
+        if (target != null) period = targetPeriod(target);
+        int minutes = target == null ? 0 : target.optInt("minutes");
+        long seconds = loggedSeconds(period);
+        String label = weekly ? "This week" : "Today";
+        String total = minutes == 0 ? Math.round(seconds / 60.0) + " min" :
+            Math.round(seconds / 60.0) + " / " + minutes + " min";
+        String detail = minutes == 0 ? "Set a target" : Progress.percent(seconds, minutes) + "% of target";
+        var tile = column();
+        tile.setPadding(dp(13), dp(9), dp(13), dp(9));
+        tile.setBackground(pressable(Color.WHITE, 17, BORDER));
+        tile.setFocusable(true);
+        tile.setContentDescription(label + ", " + total + ", " + detail);
+        tile.setOnClickListener(view -> showTargets());
+        addText(tile, label, 13, MUTED, true).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addText(tile, total, 20, INK, true).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (minutes > 0) {
+            var progress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            progress.setProgress(Math.min(100, Progress.percent(seconds, minutes)));
+            progress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+            progress.setProgressBackgroundTintList(ColorStateList.valueOf(TINT));
+            progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            tile.addView(progress, new LinearLayout.LayoutParams(-1, dp(8)));
+        }
+        addText(tile, detail, 13, ACCENT, true).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addAction(group, tile);
+    }
+
+    private void chooseFreeTime() {
+        String[] options = {"15 minutes", "30 minutes", "60 minutes", "120 minutes"};
+        int[] values = {15, 30, 60, 120};
+        new AlertDialog.Builder(this).setTitle("How much time do you have?")
+            .setItems(options, (dialog, which) -> { freeMinutes = values[which]; render(); }).show();
     }
 
     private void showSaved() {
@@ -328,18 +459,21 @@ public final class MainActivity extends Activity {
         addButton(page, "Save an opportunity", true, () -> opportunityForm(null, "", ""));
         if (pendingCapture() != null) addButton(page, "Continue opportunity draft", false,
             () -> showAssistant("Show my opportunity draft", true));
-        addButton(page, "Compare opportunities", false, this::chooseComparison);
-        addButton(page, "Assistant preferences", false, this::showPreferences);
-        addButton(page, "Voice notes", false, this::showAssistantNotes);
+        var tools = card(page, Color.WHITE);
+        addText(tools, "Tools", 19, INK, true);
+        addCompactAction(tools, "Compare opportunities", DeskIcon.Glyph.GOALS, this::chooseComparison);
+        addCompactAction(tools, "Voice notes", DeskIcon.Glyph.MIC, this::showAssistantNotes);
         long unread = radarSources.stream().filter(source -> RadarJob.result(this, source.optString("id")).optBoolean("changed")).count();
-        addButton(page, unread == 0 ? "Opportunity radar" : "Opportunity radar · " + unread + " changed", false, this::showRadar);
+        addCompactAction(tools, unread == 0 ? "Opportunity radar" : "Opportunity radar · " + unread + " changed",
+            DeskIcon.Glyph.SPARK, this::showRadar);
         boolean reminders = getPreferences(MODE_PRIVATE).getBoolean("reminders", false);
-        addButton(page, reminders ? "Turn off deadline reminders" : "Enable deadline reminders", false,
+        addCompactAction(tools, reminders ? "Turn off deadline reminders" : "Enable deadline reminders", DeskIcon.Glyph.CLOCK,
             () -> setReminders(!reminders));
-        if (opportunities.isEmpty()) addText(page, "Saved links will appear here.", 16, MUTED, false);
+        section(page, "Saved opportunities");
+        if (opportunities.isEmpty()) addText(page, "Save an opportunity or share a link to get started.", 16, MUTED, false);
         for (JSONObject entry : opportunities) {
             LinearLayout card = card(page, Color.WHITE);
-            addText(card, entry.optString("type") + " · " + entry.optString("state"), 13, TEAL, true);
+            addText(card, entry.optString("type") + " · " + entry.optString("state"), 13, ACCENT, true);
             addText(card, entry.optString("title"), 22, INK, true);
             addText(card, deadlineLabel(entry), 15, MUTED, false);
             addButton(card, "View prep", false, () -> opportunityDetails(entry));
@@ -607,7 +741,7 @@ public final class MainActivity extends Activity {
             addText(card, fit, 15, MUTED, false);
             if (row.candidate().eventUnconfirmed()) addText(card, "Event time or full event availability hasn’t been checked.", 14, MUTED, false);
             if (!row.candidate().sourceChecked()) addText(card, "Verify the organizer’s rules and dates.", 14, MUTED, false);
-            if (!row.candidate().matches().isEmpty()) addText(card, "Matches · " + String.join(", ", row.candidate().matches()), 15, TEAL, true);
+            if (!row.candidate().matches().isEmpty()) addText(card, "Matches · " + String.join(", ", row.candidate().matches()), 15, ACCENT, true);
             addButton(card, "Open prep", false, () -> { dialog.dismiss(); opportunityDetails(item); });
         }
         dialog.show();
@@ -676,7 +810,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Close", null).create();
         addText(content, item.optString("title"), 22, INK, true);
         addText(content, rescueSummary(candidate, plan), 16, INK, false);
-        if (missed > 0) addText(content, missed + " planned prep blocks have no progress logged.", 15, TEAL, true);
+        if (missed > 0) addText(content, missed + " planned prep blocks have no progress logged.", 15, ACCENT, true);
         if (candidate.dateUnconfirmed() || !candidate.sourceChecked()) {
             addText(content, "Verify the cutoff against the organizer’s page before using the plan.", 15, MUTED, false);
         }
@@ -764,7 +898,7 @@ public final class MainActivity extends Activity {
         Spinner state = select(form, "Status", STATES, index(STATES, entry.optString("state")));
         var dates = new java.util.EnumMap<Deadlines.Kind, Deadlines.Date>(Deadlines.Kind.class);
         if (inbox) {
-            addText(form, "First step · Check the organizer’s rules, eligibility, and date.", 15, TEAL, true);
+            addText(form, "First step · Check the organizer’s rules, eligibility, and date.", 15, ACCENT, true);
             if (reportedCutoff != null) {
                 addText(form, "Research reported a cutoff around " + formatSlot(reportedCutoff.atZone(ZoneId.systemDefault()))
                     + ". Check what it applies to before saving.", 15, MUTED, false);
@@ -923,18 +1057,18 @@ public final class MainActivity extends Activity {
         addButton(page, "Set a goal", true, () -> goalForm(null));
         addButton(page, "Phone / laptop handoff", false, this::showHandoff);
         if (goals.isEmpty()) {
-            LinearLayout example = card(page, MINT);
+            LinearLayout example = card(page, TINT);
             addText(example, "Build a portfolio by June", 22, INK, true);
             addText(example, "This month · Draft one case study\nThis week · Outline a project for 25 minutes", 16, MUTED, false);
         }
         for (JSONObject goal : goals) {
             LinearLayout card = card(page, Color.WHITE);
             addText(card, goal.optString("title"), 22, INK, true);
-            addText(card, "Long term", 13, TEAL, true);
+            addText(card, "Long term", 13, ACCENT, true);
             addText(card, goal.optString("long"), 16, INK, false);
-            addText(card, "This month", 13, TEAL, true);
+            addText(card, "This month", 13, ACCENT, true);
             addText(card, goal.optString("month"), 16, INK, false);
-            addText(card, goal.optBoolean("done") ? "This week · Done" : "This week", 13, TEAL, true);
+            addText(card, goal.optBoolean("done") ? "This week · Done" : "This week", 13, ACCENT, true);
             addText(card, goal.optString("week"), 16, INK, false);
             addButton(card, goal.optBoolean("done") ? "Reopen weekly action" : "Complete weekly action", true, () -> {
                 put(goal, "done", !goal.optBoolean("done"));
@@ -1084,7 +1218,7 @@ public final class MainActivity extends Activity {
             energy += entry.optInt("energy");
         }
         if (recent > 0) {
-            LinearLayout summary = card(page, MINT);
+            LinearLayout summary = card(page, TINT);
             addText(summary, "Last 7 days", 22, INK, true);
             addText(summary, String.format(java.util.Locale.getDefault(), "%d check-ins · Mood %.1f/5 · Energy %.1f/5",
                 recent, (double) mood / recent, (double) energy / recent), 15, INK, false);
@@ -1365,7 +1499,7 @@ public final class MainActivity extends Activity {
         List<JSONObject> availableGoals = new ArrayList<>();
         for (JSONObject goal : goals) if (!goal.optBoolean("done")) availableGoals.add(goal);
         JSONObject goal = selectedWeeklyGoal();
-        if (goal != null) addText(content, "Monthly milestone · " + goal.optString("month"), 15, TEAL, true);
+        if (goal != null) addText(content, "Monthly milestone · " + goal.optString("month"), 15, ACCENT, true);
         List<Planner.Request> requests = weeklyRequests(now, goal);
         if (availableGoals.size() > 1) addButton(content, "Choose a weekly goal", false, () -> {
             String[] names = availableGoals.stream().map(item -> item.optString("title")).toArray(String[]::new);
@@ -1430,7 +1564,7 @@ public final class MainActivity extends Activity {
             count++;
             seconds += session.optLong("seconds");
         }
-        addText(content, count + " prep sessions · " + Math.round(seconds / 60.0) + " min logged", 16, TEAL, true);
+        addText(content, count + " prep sessions · " + Math.round(seconds / 60.0) + " min logged", 16, ACCENT, true);
         for (JSONObject session : sessions) if (session.optLong("endedAt") >= since) {
             addText(content, session.optString("title") + " · " + session.optString("step") + " · "
                 + Math.round(session.optLong("seconds") / 60.0) + " min", 15, MUTED, false);
@@ -2157,30 +2291,44 @@ public final class MainActivity extends Activity {
 
     private void showAssistant(String prompt, boolean answerNow, boolean microphoneTest) {
         LinearLayout content = dialogBody();
-        TextView status = addText(content, microphoneTest ? "Try saying “Hey, bro, open my notes.”" :
-            "Tap Speak, then ask a question.", 16, TEAL, true);
+        LinearLayout voicePanel = card(content, TINT);
+        TextView status = addText(voicePanel, microphoneTest ? "Try saying “Hey, bro, open my notes.”" :
+            "Tap Speak, then ask a question.", 15, ACCENT, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        Button speak = button("Speak", true, () -> {});
-        content.addView(speak);
+        LinearLayout voiceActions = microphoneTest ? voicePanel : actionRow(voicePanel, roomForCompactColumns());
+        Button speak = button(getString(R.string.speak), true, () -> {});
+        speak.setCompoundDrawablesWithIntrinsicBounds(icon(DeskIcon.Glyph.MIC, 18, Color.WHITE), null, null, null);
+        speak.setCompoundDrawablePadding(dp(7));
+        addAction(voiceActions, speak);
         Button handsFree = button("Start hands-free", false, () -> {});
-        if (!microphoneTest) content.addView(handsFree);
-        EditText question = field(content, "Ask about your plan", prompt);
+        handsFree.setPadding(dp(5), dp(8), dp(5), dp(8));
+        if (!microphoneTest) addAction(voiceActions, handsFree);
+        LinearLayout composer = card(content, Color.WHITE);
+        EditText question = field(composer, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        if (!microphoneTest) addText(content, "“Plan my day” · “Plan my week” · “Research this hackathon…”", 14, MUTED, false);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(microphoneTest ? "Microphone test" : "Desk Assistant").setView(scroll(content))
             .setNegativeButton("Close", null).create();
-        LinearLayout answer = column();
+        LinearLayout answer = card(content, Color.WHITE);
+        answer.setVisibility(View.GONE);
         Button fallback = button("Use phone speech screen", false, () -> {});
         fallback.setVisibility(View.GONE);
         var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer, handsFree, microphoneTest);
-        if (!microphoneTest) addButton(content, "Ask", false, () -> {
-            if (required(question)) speech.handle(value(question), false);
-        });
+        if (!microphoneTest) {
+            addButton(composer, "Ask", false, () -> {
+                if (required(question)) speech.handle(value(question), false);
+            });
+            var prompts = actionRow(composer, roomForCompactColumns());
+            for (String phrase : new String[]{"Plan my day", "Plan my week"}) {
+                var suggestion = button(phrase, false, () -> speech.handle(phrase, false));
+                suggestion.setTextSize(13);
+                suggestion.setPadding(dp(5), dp(8), dp(5), dp(8));
+                addAction(prompts, suggestion);
+            }
+        }
         content.addView(fallback);
         speak.setOnClickListener(view -> speech.listen());
         fallback.setOnClickListener(view -> speech.openPhoneSpeech());
         handsFree.setOnClickListener(view -> speech.toggleHandsFree());
-        content.addView(answer);
         if (!microphoneTest) addButton(content, "Research setup", false, () -> {
             speech.stopHandsFree("Voice paused for research setup.");
             showResearchSetup();
@@ -2651,6 +2799,7 @@ public final class MainActivity extends Activity {
             researching = true;
             speak.setEnabled(false);
             answer.removeAllViews();
+            answer.setVisibility(View.GONE);
             status("Searching the web and checking sources…");
             new Thread(() -> {
                 try {
@@ -2787,7 +2936,8 @@ public final class MainActivity extends Activity {
 
     private void renderResearch(LinearLayout target, AlertDialog dialog, ResearchClient.Answer found, String prompt, String fit) {
         target.removeAllViews();
-        if (found.partial()) addText(target, "Partial answer · some details may still need checking.", 15, TEAL, true);
+        target.setVisibility(View.VISIBLE);
+        if (found.partial()) addText(target, "Partial answer · some details may still need checking.", 15, ACCENT, true);
         for (var section : found.sections()) {
             var text = new android.text.SpannableString(section.text());
             for (var citation : section.citations()) text.setSpan(new android.text.style.ClickableSpan() {
@@ -2797,10 +2947,10 @@ public final class MainActivity extends Activity {
             }, citation.start(), citation.end(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             TextView body = addText(target, "", 16, INK, false);
             body.setText(text);
-            body.setLinkTextColor(TEAL);
+            body.setLinkTextColor(ACCENT);
             body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         }
-        if (!fit.isEmpty()) addText(target, fit, 16, TEAL, true);
+        if (!fit.isEmpty()) addText(target, fit, 16, ACCENT, true);
         addButton(target, "Read answer aloud", false, () -> voice.speak(spokenResearch(found)));
         addButton(target, "Save research as a note", false, () -> {
             saveAssistantNote(notesFromResearch(found));
@@ -2867,12 +3017,14 @@ public final class MainActivity extends Activity {
 
     private void showAssistantReply(LinearLayout answer, AlertDialog dialog, AssistantReply reply, boolean readAloud) {
         answer.removeAllViews();
+        answer.setVisibility(View.VISIBLE);
         addText(answer, reply.answer(), 17, INK, false);
         if (reply.action() != null) addButton(answer, reply.actionLabel(), true, () -> {
             dialog.dismiss();
             reply.action().run();
         });
         addButton(answer, "Read aloud", false, () -> voice.speak(reply.answer()));
+        answer.post(() -> answer.requestRectangleOnScreen(new android.graphics.Rect(0, 0, answer.getWidth(), dp(100)), false));
         if (readAloud) voice.speak(reply.answer());
     }
 
@@ -3145,6 +3297,8 @@ public final class MainActivity extends Activity {
         }
         tab = 0;
         render();
+        var current = pageScroll;
+        current.post(() -> current.scrollTo(0, 0));
     }
 
     private long elapsedSession(JSONObject session) {
@@ -3156,13 +3310,13 @@ public final class MainActivity extends Activity {
     private void showActiveSession() {
         JSONObject session = activeSession();
         if (session.optString("id").isEmpty()) return;
-        LinearLayout card = card(page, MINT);
-        addText(card, "Prep session · " + session.optInt("planned") + " min planned", 15, TEAL, true);
+        LinearLayout card = card(page, TINT);
+        addText(card, "Prep session · " + session.optInt("planned") + " min planned", 15, ACCENT, true);
         addText(card, session.optString("title"), 22, INK, true);
         addText(card, session.optString("suggestion"), 16, INK, false);
         var clock = new android.widget.Chronometer(this);
         clock.setBase(android.os.SystemClock.elapsedRealtime() - elapsedSession(session));
-        clock.setTextColor(TEAL);
+        clock.setTextColor(ACCENT);
         clock.setTextSize(26);
         card.addView(clock);
         clock.start();
@@ -3247,7 +3401,7 @@ public final class MainActivity extends Activity {
             if (result.has("error")) addText(row, result.optString("error"), 15, MUTED, false);
             if (source.optBoolean("watch")) {
                 if (result.optBoolean("changed")) {
-                    addText(row, "Source changed · verify any new date on the official page", 15, TEAL, true);
+                    addText(row, "Source changed · verify any new date on the official page", 15, ACCENT, true);
                     addText(row, "Before: " + excerpt(result.optString("before")), 14, MUTED, false);
                     addButton(row, "Mark reviewed", false, () -> { RadarJob.markRead(this, id); dialog.dismiss(); showRadar(); });
                 }
@@ -3319,8 +3473,16 @@ public final class MainActivity extends Activity {
     }
 
     private void heading(String title, String subtitle) {
-        addText(page, title, 37, INK, true);
+        var heading = addText(page, title, 37, INK, true);
+        heading.setLetterSpacing(-0.035f);
+        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         addText(page, subtitle, 16, MUTED, false);
+    }
+
+    private void section(LinearLayout parent, String title) {
+        var label = addText(parent, title, 21, INK, true);
+        label.setPadding(0, dp(18), 0, dp(2));
+        if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
     }
 
     private int dp(int value) {
@@ -3335,11 +3497,8 @@ public final class MainActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent, int color) {
         LinearLayout view = column();
-        view.setPadding(dp(17), dp(12), dp(17), dp(14));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        background.setCornerRadius(dp(20));
-        view.setBackground(background);
+        view.setPadding(dp(16), dp(11), dp(16), dp(14));
+        view.setBackground(surface(color, 20, color == Color.WHITE ? BORDER : 0));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(14);
         parent.addView(view, params);
@@ -3351,8 +3510,10 @@ public final class MainActivity extends Activity {
         view.setText(text);
         view.setTextSize(size);
         view.setTextColor(color);
-        if (bold) view.setTypeface(null, Typeface.BOLD);
+        if (bold) view.setTypeface(Typeface.create(size >= 20 ? "sans-serif" : "sans-serif-medium",
+            size >= 20 ? Typeface.BOLD : Typeface.NORMAL));
         view.setPadding(0, dp(5), 0, dp(5));
+        view.setLineSpacing(dp(2), 1);
         parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
         return view;
     }
@@ -3364,13 +3525,69 @@ public final class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
         button.setTextColor(primary ? Color.WHITE : INK);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(primary ? TEAL : PAPER);
-        background.setCornerRadius(dp(13));
-        button.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x22000000), background, null));
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setStateListAnimator(null);
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setBackground(pressable(primary ? ACCENT : PAPER, 13, primary ? 0 : BORDER));
         button.setOnClickListener(view -> action.run());
         return button;
+    }
+
+    private DeskIcon icon(DeskIcon.Glyph glyph, int size, int color) {
+        return new DeskIcon(glyph, dp(size), color);
+    }
+
+    private GradientDrawable surface(int color, int radius, int stroke) {
+        var background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        if (stroke != 0) background.setStroke(dp(1), stroke);
+        return background;
+    }
+
+    private android.graphics.drawable.RippleDrawable pressable(int color, int radius, int stroke) {
+        return new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x285e46a1),
+            surface(color, radius, stroke), null);
+    }
+
+    private boolean roomForColumns() {
+        var configuration = getResources().getConfiguration();
+        return configuration.screenWidthDp >= 360 && configuration.fontScale < 1.25f;
+    }
+
+    private boolean roomForCompactColumns() {
+        var configuration = getResources().getConfiguration();
+        return configuration.screenWidthDp >= 320 && configuration.fontScale < 1.18f;
+    }
+
+    private LinearLayout actionRow(LinearLayout parent) {
+        return actionRow(parent, roomForColumns());
+    }
+
+    private LinearLayout actionRow(LinearLayout parent, boolean sideBySide) {
+        var row = column();
+        if (sideBySide) {
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setBaselineAligned(false);
+        }
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
+    private void addAction(LinearLayout parent, View view) {
+        boolean row = parent.getOrientation() == LinearLayout.HORIZONTAL;
+        var params = new LinearLayout.LayoutParams(row ? 0 : -1, -2, row ? 1 : 0);
+        params.topMargin = dp(8);
+        if (row && parent.getChildCount() > 0) params.leftMargin = dp(8);
+        parent.addView(view, params);
+    }
+
+    private void addCompactAction(LinearLayout parent, String label, DeskIcon.Glyph glyph, Runnable action) {
+        var item = button(label, false, action);
+        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        item.setCompoundDrawablesRelativeWithIntrinsicBounds(icon(glyph, 18, ACCENT), null, null, null);
+        item.setCompoundDrawablePadding(dp(6));
+        addAction(parent, item);
     }
 
     private void addButton(LinearLayout parent, String label, boolean primary, Runnable action) {
@@ -3381,7 +3598,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout dialogBody() {
         LinearLayout form = column();
-        form.setPadding(dp(22), dp(10), dp(22), dp(10));
+        form.setPadding(dp(18), dp(4), dp(18), dp(14));
         return form;
     }
 
@@ -3403,6 +3620,14 @@ public final class MainActivity extends Activity {
         caption.setLabelFor(input.getId());
         input.setText(value);
         input.setTextSize(16);
+        input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
+        var background = new android.graphics.drawable.StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused}, surface(Color.WHITE, 12, ACCENT));
+        background.addState(new int[]{}, surface(PAPER, 12, BORDER));
+        input.setBackground(background);
+        input.setPadding(dp(11), dp(9), dp(11), dp(9));
+        input.setMinHeight(dp(48));
         form.addView(input, new LinearLayout.LayoutParams(-1, -2));
         return input;
     }

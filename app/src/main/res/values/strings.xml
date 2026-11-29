@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Opportunity Desk</string>
+    <string name="desk_settings">Desk settings</string>
     <string name="set_optional_time">Set time (optional)</string>
     <string name="include_mood">Include mood and energy notes</string>
     <string name="assistant_hint">What should I work on right now?</string>

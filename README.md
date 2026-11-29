@@ -10,8 +10,9 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
+- On Android, **Today** brings together the assistant, focus targets, and planning. Tap either focus card for your target history. **Desk settings** in the top right opens voice setup, assistant preferences, remote laptop, and calendar alerts.
 - Say **“Start my day”** or tap it on Today for your next busy calendar block, nearest deadline, focus progress, and a suggested prep session. Say **“Start focus”** or **“Start hackathon mode”**, then **“Confirm focus”** to start a timer.
-- Enable **Calendar conflict alerts** on Today to get Android notifications for upcoming tracked blocks that collide with calendar events. Android controls when background checks run. **Review replacement times** proposes up to two available slots, with an option to shorten the session before saving. Existing Calendar events are edited in your calendar app.
+- Enable **Calendar conflict alerts** in Desk settings to get Android notifications for upcoming tracked blocks that collide with calendar events. Android controls when background checks run. **Review replacement times** proposes up to two available slots, with an option to shorten the session before saving. Existing Calendar events are edited in your calendar app.
 - Say **“Save the next step for Portfolio: Draft the case study”** or use **Save where I left off** on a goal or opportunity. The editor accepts a project link. After sharing the plan, say **“Continue my portfolio”** on either device to bring back that step.
 - Share a link to **Opportunity Desk** from Android's Share menu. Save separate registration, event, and submission dates, with optional times and time zones.
 - Open **Today** for a prep step sized to your available time and energy. Run a timer, log the time, and mark a step complete. Completed sessions refine future estimates for the same task type.
@@ -25,9 +26,9 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - In **Opportunity radar**, follow chosen RSS or Atom feeds, filter by topic or format, or watch a short excerpt of an HTTPS page. Review a flagged change against the source page. Dates are saved from your own confirmation.
 - In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Say **“Set a goal to finish my portfolio”** to open a draft. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
 - In **Check-in**, optionally record mood, energy, and a note. You can review, edit, or delete past entries.
-- In **Today → Talk to Desk Assistant**, tap **Speak**, allow microphone access if prompted, and wait for **Listening… speak now**. Try “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” The assistant reads from your local planner. Voice input uses on-device recognition when available. If you choose your phone’s speech service, it may use the internet. Spoken replies use an installed offline English voice. If speech recognition is unavailable, use your keyboard’s microphone or type in the same panel.
+- In **Today → Talk to assistant**, tap **Speak**, allow microphone access if prompted, and wait for **Listening… speak now**. Try “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” The assistant reads from your local planner. Voice input uses on-device recognition when available. If you choose your phone’s speech service, it may use the internet. Spoken replies use an installed offline English voice. If speech recognition is unavailable, use your keyboard’s microphone or type in the same panel.
 - Tap **Start hands-free** for follow-up turns while the assistant is open. It waits until its answer finishes speaking before listening again. **Stop hands-free**, closing the panel, leaving the app, or a speech timeout ends the session. Devices that only offer a separate phone speech screen can still use one-turn voice input.
-- Open **Today → Voice setup** to select your English locale, add names or terms to help recognition, and try a sample without running the command. Enable **Start listening when I open the assistant** if you want the mic to start as soon as the assistant panel opens. An optional “Hey, bro” at the beginning of a command works while listening.
+- Open **Desk settings → Voice setup** to select your English locale, add names or terms to help recognition, and try a sample without running the command. Enable **Start listening when I open the assistant** if you want the mic to start as soon as the assistant panel opens. An optional “Hey, bro” at the beginning of a command works while listening.
 - Say **“Remember this: bring my project notes”** to save an editable text note. **“Save that”** saves the previous answer or an unrecognized question shown in the panel. Open **Saved → Voice notes** to edit or delete notes. Opportunity Desk does not store microphone audio. Voice notes stay on Android.
 - Once research is connected, try **“Research this hackathon: [name or URL]. Verify the deadline and estimate how much prep I need.”** The assistant searches the web, reads back its conclusion, and shows clickable sources. You can save the answer, choose a source for an opportunity draft, or check your calendar. Calendar checks stay on the phone. Review the organizer’s deadline before saving it.
 - Say **“I found a hackathon I might enter.”** Paste the organizer link in the assistant or share it to Opportunity Desk later. Review the draft and its first prep step. With research connected, **Research deadline and prep** can look up a cutoff and offer it for review before you choose which date field to fill.
@@ -61,7 +62,7 @@ Say **“Plan my day”** or click the button in the Mac assistant to summarize 
 
 ### Match your voice on Mac
 
-Run **Install Voice Matching.command** from the Mac download. It requires Python 3.9–3.14 and downloads the local model and its runtime. Then choose **Voice setup → Owner voice → Enroll voice**, authenticate, and say three full sentences. With enrollment active, spoken commands are checked on the Mac and require an on-device speech language. The app stores the three voice embeddings locally. Audio is processed in memory. Voice matching can make mistakes and can be fooled by recordings. Shortcuts still require device authentication. You can remove the profile from **Owner voice** after authenticating. [Sherpa-ONNX speaker identification](https://k2-fsa.github.io/sherpa/onnx/speaker-identification/) · [CAM++ model source](https://github.com/modelscope/3D-Speaker)
+Run `install-voice-matching.command` from the Mac download. It requires Python 3.9–3.14 and downloads the local model and its runtime. Then choose **Voice setup → Owner voice → Enroll voice**, authenticate, and say three full sentences. With enrollment active, spoken commands are checked on the Mac and require an on-device speech language. The app stores the three voice embeddings locally. Audio is processed in memory. Voice matching can make mistakes and can be fooled by recordings. Shortcuts still require device authentication. You can remove the profile from **Owner voice** after authenticating. [Sherpa-ONNX speaker identification](https://k2-fsa.github.io/sherpa/onnx/speaker-identification/) · [CAM++ model source](https://github.com/modelscope/3D-Speaker)
 
 ### Set up “Hey, bro”
 
@@ -76,7 +77,7 @@ The ZIP is locally signed and has no Apple Developer ID notarization. If macOS b
 
 1. Install [RustDesk](https://github.com/rustdesk/rustdesk/releases/latest) on the laptop and your phone. The desktop companion's **Remote access setup** button opens the setup guide.
 2. Open RustDesk on your laptop. Follow the [macOS setup guide](https://rustdesk.com/docs/en/client/mac/) if you need to grant screen recording and keyboard or mouse access.
-3. On Android, open **Today → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also ask Desk Assistant “Connect to my laptop.”
+3. On Android, open **Desk settings → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also ask Desk Assistant “Connect to my laptop.”
 4. Approve the connection or authenticate in RustDesk. Opportunity Desk only stores the laptop ID locally. RustDesk handles authentication and the remote session.
 
 ## Web research setup
@@ -85,7 +86,7 @@ Hands-free voice and notes work separately from web research. To enable web rese
 
 1. From the extracted ZIP folder, run `python3 research_server.py --interactive`. Enter the API key at the hidden prompt. Copy the separate phone access token printed in Terminal. Keep the server running.
 2. Make the server available to your phone over private HTTPS. If both devices already use Tailscale, one option is [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve). In another Terminal window, run `tailscale serve 8765` and keep it running. Use the HTTPS address it prints, with `/research` appended. This is a private tailnet service.
-3. In Android, open **Today → Talk to Desk Assistant → Research setup**, then enter that full HTTPS address and the phone access token. Ask **“Research…”** or **“Look up…”** to start a web search.
+3. In Android, open **Today → Talk to assistant → Research setup**, then enter that full HTTPS address and the phone access token. Ask **“Research…”** or **“Look up…”** to start a web search.
 
 The OpenAI API key stays on the server. The Android app encrypts its separate access token. It sends the research text and relevant recent web context only, without attaching calendar events, mood entries, local notes, or audio. OpenAI API calls can incur separate usage charges. For unattended server use, supply `OPENAI_API_KEY` and a random `DESK_RESEARCH_TOKEN` through the server’s environment. `DESK_RESEARCH_MODEL` can override the default web-search model.
 
