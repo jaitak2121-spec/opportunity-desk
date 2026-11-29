@@ -12,17 +12,34 @@ final class VoiceOutput {
     private boolean initialized;
     private boolean ready;
     private String waiting;
+    private Runnable completed;
+    private String utterance;
 
     VoiceOutput(Activity activity) {
         this.activity = activity;
     }
 
     void speak(String text) {
+        speak(text, null);
+    }
+
+    void speak(String text, Runnable onComplete) {
+        stop();
+        completed = onComplete;
+        say(text);
+    }
+
+    private void say(String text) {
         if (ready) {
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "desk-answer");
+            // Android limits the length of a single utterance. The full answer stays on screen.
+            int end = Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength());
+            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            utterance = java.util.UUID.randomUUID().toString();
+            if (engine.speak(text.substring(0, end), TextToSpeech.QUEUE_FLUSH, null, utterance) != TextToSpeech.SUCCESS) finish(utterance);
         } else if (initialized) {
             Toast.makeText(activity, "Install an offline English voice in your phone’s text-to-speech settings.",
                 Toast.LENGTH_LONG).show();
+            finish(null);
         } else {
             waiting = text;
             if (engine == null) engine = new TextToSpeech(activity, status ->
@@ -34,6 +51,11 @@ final class VoiceOutput {
         if (activity.isDestroyed() || engine == null) return;
         initialized = true;
         if (status == TextToSpeech.SUCCESS && engine.getVoices() != null) {
+            engine.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override public void onStart(String id) {}
+                @Override public void onDone(String id) { activity.runOnUiThread(() -> finish(id)); }
+                @Override public void onError(String id) { activity.runOnUiThread(() -> finish(id)); }
+            });
             var voice = engine.getVoices().stream()
                 .filter(candidate -> !candidate.isNetworkConnectionRequired() && "en".equals(candidate.getLocale().getLanguage())
                     && (candidate.getFeatures() == null || !candidate.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)))
@@ -43,11 +65,21 @@ final class VoiceOutput {
         }
         String reply = waiting;
         waiting = null;
-        if (reply != null) speak(reply);
+        if (reply != null) say(reply);
+    }
+
+    private void finish(String id) {
+        if (id != null && !id.equals(utterance)) return;
+        utterance = null;
+        Runnable action = completed;
+        completed = null;
+        if (action != null) action.run();
     }
 
     void stop() {
         waiting = null;
+        completed = null;
+        utterance = null;
         if (engine != null) engine.stop();
     }
 

@@ -102,7 +102,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        if (interruptSpeech != null && microphone.isListening()) interruptSpeech.run();
+        if (interruptSpeech != null) interruptSpeech.run();
         voice.stop();
         super.onStop();
     }
@@ -245,6 +245,7 @@ public final class MainActivity extends Activity {
     private void showSaved() {
         heading("Opportunities", "Keep deadlines and your next prep step together.");
         addButton(page, "Save an opportunity", true, () -> opportunityForm(null, "", ""));
+        addButton(page, "Voice notes", false, this::showAssistantNotes);
         long unread = radarSources.stream().filter(source -> RadarJob.result(this, source.optString("id")).optBoolean("changed")).count();
         addButton(page, unread == 0 ? "Opportunity radar" : "Opportunity radar · " + unread + " changed", false, this::showRadar);
         boolean reminders = getPreferences(MODE_PRIVATE).getBoolean("reminders", false);
@@ -344,6 +345,11 @@ public final class MainActivity extends Activity {
         });
         if (!entry.optString("link").isEmpty()) addButton(content, "Open source link", false,
             () -> launch(new Intent(Intent.ACTION_VIEW, Uri.parse(entry.optString("link")))));
+        if (!entry.optString("link").isEmpty()) addButton(content, "Research this opportunity", false, () -> {
+            dialog.dismiss();
+            showAssistant("Research " + entry.optString("title") + " at " + entry.optString("link")
+                + ". Verify eligibility and the cutoff, and estimate prep time.", false);
+        });
         if (RadarJob.isHttps(entry.optString("link"))) addButton(content, "Watch this page", false, () -> {
             dialog.dismiss();
             radarForm(entry.optString("link"), true);
@@ -892,33 +898,41 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button speak = button("Speak", true, () -> {});
         content.addView(speak);
+        Button handsFree = button("Start hands-free", false, () -> {});
+        content.addView(handsFree);
         EditText question = field(content, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        addText(content, "“What’s due?” · “Plan my week” · “I have 20 minutes” · “Connect to my laptop”", 14, MUTED, false);
+        addText(content, "“Remember this…” · “Research this hackathon…” · “What’s due?”", 14, MUTED, false);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Desk Assistant").setView(scroll(content))
             .setNegativeButton("Close", null).create();
         LinearLayout answer = column();
         Button fallback = button("Use phone speech screen", false, () -> {});
         fallback.setVisibility(View.GONE);
-        var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer);
+        var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer, handsFree);
         addButton(content, "Ask", false, () -> {
-            speech.reset("You typed a question.");
-            if (required(question)) showAssistantReply(answer, dialog, assistantReply(value(question)), false);
+            if (required(question)) speech.handle(value(question), false);
         });
         content.addView(fallback);
         speak.setOnClickListener(view -> speech.listen());
         fallback.setOnClickListener(view -> speech.openPhoneSpeech());
+        handsFree.setOnClickListener(view -> speech.toggleHandsFree());
         content.addView(answer);
+        addButton(content, "Research setup", false, () -> {
+            speech.stopHandsFree("Voice paused for research setup.");
+            showResearchSetup();
+        });
         dialog.show();
         dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        interruptSpeech = () -> speech.reset("Listening paused. Tap Speak to try again.");
+        interruptSpeech = () -> {
+            if (speech.handsFree || microphone.isListening()) speech.stopHandsFree("Listening paused. Tap Speak to try again.");
+        };
         dialog.setOnDismissListener(d -> {
-            speech.reset("");
+            speech.stopHandsFree("");
             interruptSpeech = null;
             microphonePermission = null;
             phoneSpeechResult = null;
         });
-        if (answerNow) showAssistantReply(answer, dialog, assistantReply(prompt), true);
+        if (answerNow) speech.handle(prompt, true);
     }
 
     private final class AssistantSpeech implements VoiceInput.Listener {
@@ -928,19 +942,29 @@ public final class MainActivity extends Activity {
         final Button speak;
         final Button fallback;
         final LinearLayout answer;
+        final Button handsFreeButton;
+        final Runnable listenAgain = this::listen;
         boolean useSystem;
+        boolean handsFree;
+        boolean researching;
+        String lastText = "";
+        String lastWeb = "";
+        String lastWebQuestion = "";
+        ResearchClient.Answer lastResearch;
 
         AssistantSpeech(AlertDialog dialog, EditText question, TextView status, Button speak,
-                        Button fallback, LinearLayout answer) {
+                        Button fallback, LinearLayout answer, Button handsFreeButton) {
             this.dialog = dialog;
             this.question = question;
             this.status = status;
             this.speak = speak;
             this.fallback = fallback;
             this.answer = answer;
+            this.handsFreeButton = handsFreeButton;
         }
 
         void reset(String message) {
+            status.removeCallbacks(listenAgain);
             microphone.cancel();
             voice.stop();
             speak.setEnabled(true);
@@ -948,7 +972,31 @@ public final class MainActivity extends Activity {
             status.setText(message);
         }
 
+        void toggleHandsFree() {
+            if (handsFree) {
+                stopHandsFree("Hands-free stopped.");
+                return;
+            }
+            handsFree = true;
+            handsFreeButton.setText(R.string.stop_hands_free);
+            listen();
+        }
+
+        void stopHandsFree(String message) {
+            handsFree = false;
+            handsFreeButton.setText(R.string.start_hands_free);
+            reset(message);
+        }
+
+        void nextTurn() {
+            if (!handsFree || !dialog.isShowing() || researching) return;
+            status("Hands-free is active. Listening again shortly…");
+            status.postDelayed(listenAgain, 550);
+        }
+
         void listen() {
+            if (researching) return;
+            status.removeCallbacks(listenAgain);
             if (microphone.isListening()) {
                 status("Recognizing your question…");
                 speak.setEnabled(false);
@@ -959,7 +1007,7 @@ public final class MainActivity extends Activity {
             if (!useSystem && microphone.hasLocalRecognizer()) {
                 requestMicrophone(true);
             } else if (microphone.hasSystemRecognizer()) {
-                consentToPhoneSpeech(() -> requestMicrophone(false));
+                consentToPhoneSpeech(() -> requestMicrophone(false), () -> stopHandsFree("Voice session stopped."));
             } else {
                 openPhoneSpeech();
             }
@@ -986,6 +1034,7 @@ public final class MainActivity extends Activity {
         }
 
         void openPhoneSpeech() {
+            if (handsFree) stopHandsFree("Hands-free requires an in-app speech recognizer. You can speak one question at a time.");
             Intent intent = VoiceInput.request(false)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
             if (intent.resolveActivity(getPackageManager()) == null) {
@@ -1002,7 +1051,7 @@ public final class MainActivity extends Activity {
                     phoneSpeechResult = null;
                     failed("Couldn’t open phone speech. Use your keyboard’s microphone or type your question.");
                 }
-            });
+            }, () -> stopHandsFree("Voice session stopped."));
         }
 
         @Override public void status(String message) { status.setText(message); }
@@ -1013,21 +1062,315 @@ public final class MainActivity extends Activity {
                 failed("No words came through. Tap Speak to try again.");
                 return;
             }
-            reset("Question recognized. Tap Speak to continue.");
             question.setText(words);
-            showAssistantReply(answer, dialog, assistantReply(words), true);
+            handle(words, true);
         }
 
         @Override public void failed(String message) {
             if (!dialog.isShowing()) return;
-            reset(message);
+            stopHandsFree(message);
             fallback.setVisibility(View.VISIBLE);
             if (microphone.hasLocalRecognizer() && microphone.hasSystemRecognizer()
                 && message.startsWith("English speech")) useSystem = true;
         }
+
+        void handle(String prompt, boolean spoken) {
+            if (researching) return;
+            reset(spoken ? "Question recognized." : "");
+            if (prompt.trim().toLowerCase(java.util.Locale.ROOT).replaceFirst("[.!?]+$", "")
+                .matches("stop hands[ -]free|stop listening|end voice session")) {
+                stopHandsFree("Hands-free stopped.");
+                respond("I’ve stopped listening.", spoken, null);
+                return;
+            }
+            if (prompt.length() > 6000) {
+                failed("Please shorten this request.");
+                return;
+            }
+            boolean previous = AssistantCommand.savePrevious(prompt);
+            String note = previous ? lastText : AssistantCommand.noteText(prompt);
+            if (!note.isEmpty()) {
+                saveAssistantNote(note);
+                lastText = note;
+                respond("Saved to Voice notes.", spoken, this::openNotes);
+            } else if (previous) {
+                respond("There’s nothing to save yet. Say “Remember this” followed by a note.", spoken, null);
+            } else if (AssistantCommand.research(prompt) || researchFollowUp(prompt)) {
+                research(prompt, spoken);
+            } else if (prompt.toLowerCase(java.util.Locale.ROOT).matches("(?s)^save (?:this|that) (?:hackathon|opportunity|internship|scholarship).*")) {
+                var link = URL.matcher(prompt);
+                if (link.find()) {
+                    String address = link.group().replaceFirst("[).,;!?]+$", "");
+                    showAssistantReply(answer, dialog, new AssistantReply("Review the opportunity details before saving.",
+                        "Review opportunity", () -> opportunityForm(null, Uri.parse(address).getHost(), address)), false);
+                    announce("I’ve prepared an opportunity draft for you to review.", spoken);
+                } else if (lastResearch != null) {
+                    showAssistantReply(answer, dialog, new AssistantReply("Choose the organizer’s page for the opportunity draft.",
+                        "Choose a source", () -> chooseResearchSource(lastResearch)), false);
+                    announce("Choose the organizer’s page for the opportunity draft.", spoken);
+                } else {
+                    respond("Share or paste the opportunity link, or ask me to research it first.", spoken, null);
+                }
+            } else {
+                var command = AssistantCommand.parse(prompt);
+                if (command.kind() == AssistantCommand.Kind.HELP) {
+                    lastText = prompt;
+                    respond("I can save that as a note or look it up with web research.", spoken, null);
+                    addButton(answer, "Research this on the web", true, () -> research(prompt, spoken));
+                    addButton(answer, "Save as a note", false, () -> {
+                        saveAssistantNote(prompt);
+                        respond("Saved to Voice notes.", spoken, this::openNotes);
+                    });
+                } else {
+                    AssistantReply reply = assistantReply(prompt);
+                    lastText = reply.answer();
+                    showAssistantReply(answer, dialog, reply, false);
+                    announce(reply.answer(), spoken);
+                }
+            }
+        }
+
+        boolean researchFollowUp(String prompt) {
+            String lower = prompt.toLowerCase(java.util.Locale.ROOT);
+            return (!lastWeb.isEmpty() && (lower.startsWith("what about ") || lower.startsWith("can you verify "))) ||
+                (lower.matches("(?s)^save (?:this|that) (?:hackathon|opportunity|internship|scholarship).*")
+                    && (lower.contains("verify") || lower.contains("eligible") || lower.contains("research")));
+        }
+
+        void openNotes() {
+            dialog.dismiss();
+            showAssistantNotes();
+        }
+
+        void respond(String message, boolean spoken, Runnable action) {
+            showAssistantReply(answer, dialog, new AssistantReply(message, "Open voice notes", action), false);
+            announce(message, spoken);
+        }
+
+        void announce(String message, boolean spoken) {
+            if (spoken || handsFree) voice.speak(message, this::nextTurn);
+        }
+
+        void research(String prompt, boolean spoken) {
+            if (researching) return;
+            reset("Preparing web research…");
+            ResearchClient.Config config;
+            try {
+                config = ResearchClient.load(MainActivity.this);
+            } catch (Exception error) {
+                config = null;
+            }
+            if (config == null) {
+                stopHandsFree("Research is not connected.");
+                showAssistantReply(answer, dialog, new AssistantReply(
+                    "Connect your research server first. Your question will go to that server for web research.",
+                    "Open research setup", MainActivity.this::showResearchSetup), false);
+                return;
+            }
+            if (prompt.length() > 2000) {
+                failed("Research questions can be up to 2,000 characters.");
+                return;
+            }
+            ResearchClient.Config connection = config;
+            // Only prior web questions and answers are supplied as research context.
+            String previous = lastWebQuestion.isEmpty() ? "" : lastWebQuestion + "\n" + lastWeb;
+            String context = previous.substring(0, Math.min(previous.length(), 3000));
+            researching = true;
+            speak.setEnabled(false);
+            answer.removeAllViews();
+            status("Searching the web and checking sources…");
+            new Thread(() -> {
+                try {
+                    ResearchClient.Answer found = ResearchClient.search(connection, prompt, context);
+                    runOnUiThread(() -> {
+                        researching = false;
+                        if (!dialog.isShowing() || isDestroyed()) return;
+                        reset("Web research complete.");
+                        lastWebQuestion = prompt;
+                        lastWeb = found.plainText();
+                        lastResearch = found;
+                        lastText = notesFromResearch(found);
+                        String fit = researchCalendarFit(found);
+                        renderResearch(answer, dialog, found, prompt, fit);
+                        announce(spokenResearch(found) + (fit.isEmpty() ? "" : " " + fit), spoken);
+                    });
+                } catch (Exception error) {
+                    runOnUiThread(() -> {
+                        researching = false;
+                        if (!dialog.isShowing() || isDestroyed()) return;
+                        failed("Research failed. " + (error instanceof java.io.IOException ? error.getMessage() :
+                            "The research server returned an unreadable answer."));
+                    });
+                }
+            }, "desk-research").start();
+        }
     }
 
-    private void consentToPhoneSpeech(Runnable confirmed) {
+    private void saveAssistantNote(String text) {
+        var note = new JSONObject();
+        DeskData.touch(note);
+        put(note, "text", text.substring(0, Math.min(text.length(), 16_000)));
+        JSONArray current = DeskData.array(this, "assistantNotes");
+        var rows = new JSONArray().put(note);
+        for (int i = 0; i < current.length(); i++) rows.put(current.optJSONObject(i));
+        getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
+    }
+
+    private void showAssistantNotes() {
+        LinearLayout content = dialogBody();
+        JSONArray rows = DeskData.array(this, "assistantNotes");
+        var dialog = new AlertDialog.Builder(this).setTitle("Voice notes").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        if (rows.length() == 0) addText(content, "Say “Remember this” followed by a note to save it here.", 16, MUTED, false);
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject note = rows.optJSONObject(i);
+            if (note == null) continue;
+            LinearLayout row = card(content, Color.WHITE);
+            addText(row, note.optString("text"), 16, INK, false);
+            addButton(row, "Edit note", false, () -> {
+                dialog.dismiss();
+                LinearLayout form = dialogBody();
+                EditText field = field(form, "Note", note.optString("text"));
+                AlertDialog edit = formDialog("Edit voice note", form);
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                    if (!required(field)) return;
+                    String edited = value(field);
+                    put(note, "text", edited.substring(0, Math.min(edited.length(), 16_000)));
+                    DeskData.touch(note);
+                    getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
+                    edit.dismiss();
+                    showAssistantNotes();
+                });
+            });
+            addButton(row, "Delete note", false, () -> confirmDelete("note", () -> {
+                var remaining = new JSONArray();
+                for (int j = 0; j < rows.length(); j++) if (rows.optJSONObject(j) != note) remaining.put(rows.optJSONObject(j));
+                getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", remaining.toString()).apply();
+                dialog.dismiss();
+                showAssistantNotes();
+            }));
+        }
+        dialog.show();
+    }
+
+    private void showResearchSetup() {
+        LinearLayout content = dialogBody();
+        addText(content, "Connect a private Opportunity Desk research server. Your research question and recent web context go to that server, which searches through the OpenAI API.", 16, INK, false);
+        addText(content, "Your microphone audio, calendar, check-ins, and saved notes stay outside research requests.", 15, MUTED, false);
+        EditText endpoint = field(content, "HTTPS endpoint ending in /research",
+            getPreferences(MODE_PRIVATE).getString("researchEndpoint", ""));
+        endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        EditText token = field(content, "Research server access token", "");
+        token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        AlertDialog dialog = formDialog("Research setup", content);
+        addButton(content, "Open server setup guide", false, () -> launch(new Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://github.com/jaitak2121-spec/opportunity-desk#web-research-setup"))));
+        if (!value(endpoint).isEmpty()) addButton(content, "Disconnect research", false, () -> {
+            ResearchClient.clear(this);
+            dialog.dismiss();
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String address = value(endpoint);
+            if (!ResearchClient.validEndpoint(address)) {
+                endpoint.setError("Enter the full HTTPS address ending in /research.");
+                return;
+            }
+            String secret = value(token);
+            if (!secret.matches("[\\x21-\\x7E]{24,200}") || secret.startsWith("sk-")) {
+                token.setError("Enter the server’s access token, at least 24 characters. Use a separate token from your OpenAI key.");
+                return;
+            }
+            try {
+                ResearchClient.save(this, new ResearchClient.Config(address, secret));
+                dialog.dismiss();
+                Toast.makeText(this, "Research connection saved. Try asking a research question.", Toast.LENGTH_LONG).show();
+            } catch (Exception error) {
+                token.setError("Couldn’t secure the token on this device.");
+            }
+        });
+    }
+
+    private String researchCalendarFit(ResearchClient.Answer found) {
+        if (found.prepMinutes() == 0 || found.cutoff() == null) return "";
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return "Allow calendar access to check whether the estimated prep time fits.";
+        }
+        var now = ZonedDateTime.now();
+        var busy = calendarBusy(now);
+        if (busy == null) return "";
+        var block = Planner.firstSlotBefore(now, found.cutoff(), found.prepMinutes(), busy);
+        return block == null ? "No single " + found.prepMinutes() + "-minute calendar block fits in the next seven days before the reported cutoff."
+            : "Your calendar has a single " + found.prepMinutes() + "-minute block on " + formatSlot(block)
+                + " before the reported cutoff.";
+    }
+
+    private void renderResearch(LinearLayout target, AlertDialog dialog, ResearchClient.Answer found, String prompt, String fit) {
+        target.removeAllViews();
+        if (found.partial()) addText(target, "Partial answer · some details may still need checking.", 15, TEAL, true);
+        for (var section : found.sections()) {
+            var text = new android.text.SpannableString(section.text());
+            for (var citation : section.citations()) text.setSpan(new android.text.style.ClickableSpan() {
+                @Override public void onClick(View view) {
+                    launch(new Intent(Intent.ACTION_VIEW, Uri.parse(citation.url())));
+                }
+            }, citation.start(), citation.end(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            TextView body = addText(target, "", 16, INK, false);
+            body.setText(text);
+            body.setLinkTextColor(TEAL);
+            body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        }
+        if (!fit.isEmpty()) addText(target, fit, 16, TEAL, true);
+        addButton(target, "Read answer aloud", false, () -> voice.speak(spokenResearch(found)));
+        addButton(target, "Save research as a note", false, () -> {
+            saveAssistantNote(notesFromResearch(found));
+            Toast.makeText(this, "Saved to Voice notes.", Toast.LENGTH_SHORT).show();
+        });
+        addButton(target, "Save an opportunity from a source", false, () -> {
+            dialog.dismiss();
+            chooseResearchSource(found);
+        });
+        int requested = AssistantCommand.parse(prompt).minutes();
+        int minutes = requested > 0 ? requested : found.prepMinutes() > 0 ? found.prepMinutes() : freeMinutes;
+        addButton(target, "Find " + minutes + " minutes on my calendar", false, () -> {
+            dialog.dismiss();
+            planBlock("Research follow-up", found.cutoff(), new Planner.Step("Prepare", minutes));
+        });
+    }
+
+    private void chooseResearchSource(ResearchClient.Answer found) {
+        var sources = researchSources(found);
+        var urls = new ArrayList<>(sources.keySet());
+        new AlertDialog.Builder(this).setTitle("Choose the official opportunity page")
+            .setItems(sources.values().toArray(new String[0]), (dialog, index) ->
+                opportunityForm(null, sources.get(urls.get(index)), urls.get(index)))
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private java.util.Map<String, String> researchSources(ResearchClient.Answer found) {
+        var sources = new java.util.LinkedHashMap<String, String>();
+        for (var section : found.sections()) for (var citation : section.citations()) {
+            sources.putIfAbsent(citation.url(), citation.title());
+        }
+        return sources;
+    }
+
+    private String notesFromResearch(ResearchClient.Answer found) {
+        var note = new StringBuilder(scrubMarkdown(found.plainText()));
+        researchSources(found).forEach((url, title) -> note.append("\n").append(title).append(" · ").append(url));
+        return note.toString();
+    }
+
+    private String spokenResearch(ResearchClient.Answer found) {
+        String text = scrubMarkdown(found.plainText());
+        if (text.length() > 1100) text = text.substring(0, 1100) + ". The full answer and sources are on screen.";
+        return text;
+    }
+
+    private String scrubMarkdown(String text) {
+        return text.replaceAll("\\[([^\\]]+)\\]\\(https?://[^)]+\\)", "$1").replace("**", "").trim();
+    }
+
+    private void consentToPhoneSpeech(Runnable confirmed, Runnable cancelled) {
         if (getPreferences(MODE_PRIVATE).getBoolean("voiceExplained", false)) {
             confirmed.run();
             return;
@@ -1037,7 +1380,8 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Continue", (d, which) -> {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("voiceExplained", true).apply();
                 confirmed.run();
-            }).setNegativeButton("Type instead", null).show();
+            }).setNegativeButton("Type instead", (d, which) -> cancelled.run())
+            .setOnCancelListener(d -> cancelled.run()).show();
     }
 
     private void showAssistantReply(LinearLayout answer, AlertDialog dialog, AssistantReply reply, boolean readAloud) {

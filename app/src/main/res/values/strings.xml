@@ -5,4 +5,6 @@
     <string name="assistant_hint">What should I work on right now?</string>
     <string name="speak">Speak</string>
     <string name="finish_speaking">Finish speaking</string>
+    <string name="start_hands_free">Start hands-free</string>
+    <string name="stop_hands_free">Stop hands-free</string>
 </resources>

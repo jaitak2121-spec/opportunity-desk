@@ -29,6 +29,11 @@ public final class PlannerSmoke {
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
         check(AssistantCommand.parse("Connect to my laptop").kind() == AssistantCommand.Kind.REMOTE, "explicit remote laptop request");
         check(AssistantCommand.parse("What is due on my laptop?").kind() == AssistantCommand.Kind.DEADLINES, "mentioning laptop does not trigger remote access");
+        check(AssistantCommand.noteText("Remember this: test my pitch").equals("test my pitch"), "explicit note capture");
+        check(AssistantCommand.savePrevious("Save that."), "save previous answer");
+        check(AssistantCommand.noteText("I think I might remember this").isEmpty(), "casual speech is not a note");
+        check(AssistantCommand.research("Research the hackathon eligibility"), "explicit research");
+        check(!AssistantCommand.research("Read my private notes"), "unsupported text does not go to research");
         System.out.println("Planner and assistant checks passed.");
     }
 

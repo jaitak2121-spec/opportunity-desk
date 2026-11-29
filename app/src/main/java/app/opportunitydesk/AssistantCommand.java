@@ -8,6 +8,22 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
+    private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|note this)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
+
+    static String noteText(String words) {
+        var match = NOTE.matcher(words.trim());
+        return match.matches() ? match.group(1).trim() : "";
+    }
+
+    static boolean savePrevious(String words) {
+        return words.trim().toLowerCase(Locale.ROOT).replaceFirst("[.!?]+$", "")
+            .matches("save (?:that|this)(?: as a note)?|remember (?:that|this)");
+    }
+
+    static boolean research(String words) {
+        return words.trim().toLowerCase(Locale.ROOT)
+            .matches("(?s)^(?:research|look up|search(?: the web)?(?: for)?|browse(?: the web)?(?: for)?|verify|check eligibility for|follow up(?: on)?)\\b.*");
+    }
 
     static AssistantCommand parse(String input) {
         String text = input.toLowerCase(Locale.ROOT).replace('’', '\'');
