@@ -23,7 +23,7 @@ import org.xmlpull.v1.XmlPullParser;
 public final class RadarJob extends JobService {
     private static final int PERIODIC = 41;
     private static final int NOW = 42;
-    private Thread worker;
+    private final java.util.Map<Integer, Thread> workers = new java.util.HashMap<>();
     private static final Object LOCK = new Object();
 
     static void schedule(Context context) {
@@ -45,8 +45,8 @@ public final class RadarJob extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
-        if (worker != null) return false;
-        worker = new Thread(() -> {
+        int jobId = params.getJobId();
+        Thread worker = new Thread(() -> {
             JSONArray sources = DeskData.array(this, "radarSources");
             for (int i = 0; i < sources.length() && !Thread.currentThread().isInterrupted(); i++) {
                 JSONObject source = sources.optJSONObject(i);
@@ -54,18 +54,18 @@ public final class RadarJob extends JobService {
             }
             Thread completed = Thread.currentThread();
             new android.os.Handler(getMainLooper()).post(() -> {
-                if (worker != completed) return;
-                worker = null;
+                if (!workers.remove(jobId, completed)) return;
                 jobFinished(params, false);
             });
         }, "opportunity-radar");
+        workers.put(jobId, worker);
         worker.start();
         return true;
     }
 
     @Override public boolean onStopJob(JobParameters params) {
+        Thread worker = workers.remove(params.getJobId());
         if (worker != null) worker.interrupt();
-        worker = null;
         return true;
     }
 
@@ -94,6 +94,7 @@ public final class RadarJob extends JobService {
         String id = source.optString("id");
         String href = source.optString("url");
         String filter = source.optString("filter");
+        long started = System.currentTimeMillis();
         JSONObject update = new JSONObject();
         try {
             byte[] bytes = fetch(href);
@@ -121,6 +122,7 @@ public final class RadarJob extends JobService {
             }
             if (!stillExists) return;
             JSONObject previous = result(context, id);
+            if (previous.optLong("startedAt") > started) return;
             JSONObject next = update;
             if (update.has("error")) {
                 next = previous;
@@ -133,6 +135,7 @@ public final class RadarJob extends JobService {
                     previous.optString("before") : previous.optString("excerpt"));
             }
             DeskData.put(next, "checkedAt", System.currentTimeMillis());
+            DeskData.put(next, "startedAt", started);
             DeskData.prefs(context).edit().putString("radar:" + id, next.toString()).apply();
         }
     }

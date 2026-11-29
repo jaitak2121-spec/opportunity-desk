@@ -4,13 +4,24 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
-- Share a link to **Opportunity Desk** from Android's Share menu. Save the deadline and track whether you're considering, committed to, or finished with it.
-- Open **Today** to get a prep step sized to your available time and energy. Mark steps complete as you go.
-- Tap **Find calendar time** to check visible Android calendars for a free block. Review and save the event in your calendar app.
+- Share a link to **Opportunity Desk** from Android's Share menu. Save separate registration, event, and submission dates, with optional times and time zones.
+- Open **Today** for a prep step sized to your available time and energy. Run a timer, log the time, and mark a step complete. Completed sessions refine future estimates for the same task type.
+- Use **Plan the next 7 days** to see deadlines and suggested prep blocks for up to two committed opportunities and one weekly goal. Review and save calendar events in your calendar app. The weekly review shows completed actions and logged sessions.
+- In **Saved**, enable deadline notifications for committed opportunities. The app schedules reminders around 24 and 3 hours before a date and opens the item's prep checklist when tapped. Android battery settings can delay delivery.
+- In **Opportunity radar**, follow chosen RSS or Atom feeds, filter by topic or format, or watch a short excerpt of an HTTPS page. Review a flagged change against the source page. Dates are saved from your own confirmation.
 - In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
 - In **Check-in**, optionally record mood, energy, and a note. You can review, edit, or delete past entries.
+- In **Talk to Desk Assistant**, ask a question by voice or text, such as “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” Replies use your local planner and supported English commands. Voice input uses Android’s chosen speech service, which may use the internet. Spoken replies use an installed offline English voice.
 
-Suggestions use built-in checklists. Enter opportunity deadlines yourself and use the notes field for the exact cutoff time and time zone. Calendar suggestions use your phone's local time and look for space before the deadline day. The app stores your entries on the device and requires no account or model API.
+The app stores entries on your device and requires no account or model API. Calendar blocks use your phone's local time and use the day before a cutoff when its exact time is unknown. Radar requests the source URLs you add and checks them approximately every six hours, subject to Android scheduling. It compares text around a phrase on static pages. Feed format filters use words in the title or description.
+
+## Phone and laptop
+
+1. In Android, go to **Goals → Phone / laptop handoff → Export handoff file**. Optional mood and energy notes are excluded by default.
+2. Transfer the exported JSON file or save it to a shared location you control. On your laptop, run `python3 desktop/opportunity_desk.py` with Python 3.9+ and Tkinter installed, then choose **Open handoff**.
+3. Edit prep progress, status, notes, or goal actions and select **Save handoff as…**. On Android, choose **Import edits** and pick the updated file.
+
+Handoff is an explicit file transfer. Imports keep the newer version of each item and preserve local items absent from the file. Deletions are local and may reappear if imported from an older file. A handoff file is readable JSON, so keep it private and enable mood export only when you want those notes in the file.
 
 ## Build
 

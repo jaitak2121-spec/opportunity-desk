@@ -29,6 +29,6 @@ final class DeskData {
 
     static void touch(JSONObject item) {
         if (item.optString("id").isEmpty()) put(item, "id", java.util.UUID.randomUUID().toString());
-        put(item, "updatedAt", System.currentTimeMillis());
+        put(item, "updatedAt", Math.max(System.currentTimeMillis(), item.optLong("updatedAt") + 1));
     }
 }

@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
     private int freeMinutes = 30;
     private Runnable afterCalendarPermission;
     private boolean handoffMood;
+    private final VoiceOutput voice = new VoiceOutput(this);
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -88,6 +89,11 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleLaunch(intent);
+    }
+
+    @Override protected void onDestroy() {
+        voice.close();
+        super.onDestroy();
     }
 
     private void handleLaunch(Intent intent) {
@@ -175,6 +181,7 @@ public final class MainActivity extends Activity {
 
     private void showToday() {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
+        addButton(page, "Talk to Desk Assistant", true, () -> showAssistant("", false));
         addButton(page, "Plan the next 7 days", false, this::showWeek);
         showActiveSession();
         addButton(page, "Available time · " + freeMinutes + " min", false, () -> {
@@ -187,11 +194,7 @@ public final class MainActivity extends Activity {
         boolean checkedToday = latest != null;
         int energy = checkedToday ? latest.optInt("energy", 3) : 3;
         addText(page, checkedToday ? "Today's energy · " + energy + "/5" : "Add a check-in to tailor today's plan.", 15, MUTED, false);
-        JSONObject choice = opportunities.stream().filter(this::active)
-            .filter(item -> completed(item) < Planner.steps(item.optString("type")).size())
-            .filter(item -> Deadlines.all(item).isEmpty() || Deadlines.next(item, ZonedDateTime.now()) != null)
-            .min(Comparator.comparing((JSONObject item) -> !item.optString("state").equals("Committed"))
-                .thenComparing(item -> deadline(item) == null ? LocalDate.MAX : deadline(item))).orElse(null);
+        JSONObject choice = suggestedOpportunity();
         if (choice == null) {
             LinearLayout card = card(page, MINT);
             addText(card, "Make room for an opportunity", 23, INK, true);
@@ -459,11 +462,15 @@ public final class MainActivity extends Activity {
     }
 
     private void checkInForm(JSONObject existing) {
+        checkInForm(existing, 0, 0);
+    }
+
+    private void checkInForm(JSONObject existing, int suggestedMood, int suggestedEnergy) {
         JSONObject entry = existing == null ? new JSONObject() : existing;
         LinearLayout form = dialogBody();
         String[] levels = {"1 · Very low", "2 · Low", "3 · Medium", "4 · Good", "5 · High"};
-        Spinner mood = select(form, "Mood", levels, entry.optInt("mood", 3) - 1);
-        Spinner energy = select(form, "Energy", levels, entry.optInt("energy", 3) - 1);
+        Spinner mood = select(form, "Mood", levels, (suggestedMood > 0 ? suggestedMood : entry.optInt("mood", 3)) - 1);
+        Spinner energy = select(form, "Energy", levels, (suggestedEnergy > 0 ? suggestedEnergy : entry.optInt("energy", 3)) - 1);
         EditText note = field(form, "Optional note", entry.optString("note"));
         AlertDialog dialog = formDialog("Mood and energy", form);
         if (existing != null) addButton(form, "Delete entry", false, () -> confirmDelete("check-in", () -> {
@@ -480,7 +487,7 @@ public final class MainActivity extends Activity {
             put(entry, "mood", mood.getSelectedItemPosition() + 1);
             put(entry, "energy", energy.getSelectedItemPosition() + 1);
             put(entry, "note", value(note));
-            put(entry, "updatedAt", System.currentTimeMillis());
+            put(entry, "updatedAt", Math.max(System.currentTimeMillis(), entry.optLong("updatedAt") + 1));
             save("checkIns", checkIns);
             dialog.dismiss();
             render();
@@ -583,11 +590,6 @@ public final class MainActivity extends Activity {
         return Math.max(0, Math.min(item.optInt("completed"), Planner.steps(item.optString("type")).size()));
     }
 
-    private LocalDate deadline(JSONObject item) {
-        var next = Deadlines.next(item, ZonedDateTime.now());
-        return next == null ? null : next.at().withZoneSameInstant(ZoneId.systemDefault()).toLocalDate();
-    }
-
     private Instant cutoff(JSONObject entry) {
         var next = Deadlines.next(entry, ZonedDateTime.now());
         if (next == null) return Deadlines.all(entry).isEmpty() ? null : Instant.now();
@@ -673,23 +675,13 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
             });
         }
-        List<Planner.Request> requests = new ArrayList<>();
-        opportunities.stream().filter(item -> item.optString("state").equals("Committed"))
-            .filter(item -> completed(item) < Planner.steps(item.optString("type")).size())
-            .filter(item -> cutoff(item) == null || cutoff(item).isAfter(now.toInstant()))
-            .sorted(Comparator.comparing(item -> cutoff(item) == null ? Instant.MAX : cutoff(item)))
-            .limit(2).forEach(item -> requests.add(new Planner.Request(item.optString("id"), item.optString("title"),
-                nextStep(item), cutoff(item))));
         List<JSONObject> availableGoals = new ArrayList<>();
         for (JSONObject goal : goals) if (!goal.optBoolean("done")) availableGoals.add(goal);
-        String preferred = getPreferences(MODE_PRIVATE).getString("weeklyGoal", "");
-        availableGoals.stream().filter(goal -> goal.optString("id").equals(preferred)).findFirst()
-            .or(() -> availableGoals.stream().findFirst()).ifPresent(goal -> {
-            addText(content, "Monthly milestone · " + goal.optString("month"), 15, TEAL, true);
-            requests.add(new Planner.Request(goal.optString("id"), goal.optString("title"), goalStep(goal), null));
-        });
+        JSONObject goal = selectedWeeklyGoal();
+        if (goal != null) addText(content, "Monthly milestone · " + goal.optString("month"), 15, TEAL, true);
+        List<Planner.Request> requests = weeklyRequests(now, goal);
         if (availableGoals.size() > 1) addButton(content, "Choose a weekly goal", false, () -> {
-            String[] names = availableGoals.stream().map(goal -> goal.optString("title")).toArray(String[]::new);
+            String[] names = availableGoals.stream().map(item -> item.optString("title")).toArray(String[]::new);
             new AlertDialog.Builder(this).setTitle("Weekly goal").setItems(names, (picker, index) -> {
                 getPreferences(MODE_PRIVATE).edit().putString("weeklyGoal", availableGoals.get(index).optString("id")).apply();
                 dialog.dismiss();
@@ -759,6 +751,29 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private JSONObject selectedWeeklyGoal() {
+        String preferred = getPreferences(MODE_PRIVATE).getString("weeklyGoal", "");
+        JSONObject first = null;
+        for (JSONObject goal : goals) {
+            if (goal.optBoolean("done")) continue;
+            if (goal.optString("id").equals(preferred)) return goal;
+            if (first == null) first = goal;
+        }
+        return first;
+    }
+
+    private List<Planner.Request> weeklyRequests(ZonedDateTime now, JSONObject goal) {
+        List<Planner.Request> requests = new ArrayList<>();
+        opportunities.stream().filter(item -> item.optString("state").equals("Committed"))
+            .filter(item -> completed(item) < Planner.steps(item.optString("type")).size())
+            .filter(item -> cutoff(item) == null || cutoff(item).isAfter(now.toInstant()))
+            .sorted(Comparator.comparing(item -> cutoff(item) == null ? Instant.MAX : cutoff(item)))
+            .limit(2).forEach(item -> requests.add(new Planner.Request(item.optString("id"), item.optString("title"),
+                nextStep(item), cutoff(item))));
+        if (goal != null) requests.add(new Planner.Request(goal.optString("id"), goal.optString("title"), goalStep(goal), null));
+        return requests;
+    }
+
     private Planner.Step nextStep(JSONObject item) {
         var step = Planner.steps(item.optString("type")).get(completed(item));
         return estimate(item.optString("type"), step);
@@ -806,6 +821,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 13) {
+            var words = result == RESULT_OK && data != null
+                ? data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) : null;
+            showAssistant(words == null || words.isEmpty() ? "" : words.get(0), words != null && !words.isEmpty());
+            return;
+        }
         if ((request != 11 && request != 12) || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         boolean includeMood = handoffMood;
@@ -839,6 +860,149 @@ public final class MainActivity extends Activity {
 
     private void handoffMessage(String message) {
         runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    }
+
+    private record AssistantReply(String answer, String actionLabel, Runnable action) {}
+
+    private void showAssistant(String prompt, boolean answerNow) {
+        LinearLayout content = dialogBody();
+        EditText question = field(content, "Ask about your plan", prompt);
+        question.setHint(R.string.assistant_hint);
+        addText(content, "“What’s due?” · “Plan my week” · “I have 20 minutes” · “Log mood 3 energy 2”", 14, MUTED, false);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Desk Assistant").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        LinearLayout answer = column();
+        addButton(content, "Ask", true, () -> {
+            if (required(question)) showAssistantReply(answer, dialog, assistantReply(value(question)), false);
+        });
+        addButton(content, "Speak", false, () -> {
+            voice.stop();
+            if (getPreferences(MODE_PRIVATE).getBoolean("voiceExplained", false)) {
+                listen(dialog);
+            } else {
+                new AlertDialog.Builder(this).setTitle("Use your phone’s speech recognition?")
+                    .setMessage("Your phone’s speech service handles the audio and may use the internet. The assistant reads planner data on your device.")
+                    .setPositiveButton("Continue", (d, which) -> {
+                        getPreferences(MODE_PRIVATE).edit().putBoolean("voiceExplained", true).apply();
+                        listen(dialog);
+                    }).setNegativeButton("Type instead", null).show();
+            }
+        });
+        content.addView(answer);
+        dialog.show();
+        dialog.setOnDismissListener(d -> voice.stop());
+        if (answerNow) showAssistantReply(answer, dialog, assistantReply(prompt), true);
+    }
+
+    private void listen(AlertDialog dialog) {
+        Intent speech = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.ENGLISH.toLanguageTag())
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
+        try {
+            startActivityForResult(speech, 13);
+            dialog.dismiss();
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, "Speech recognition is unavailable. You can type your request.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showAssistantReply(LinearLayout answer, AlertDialog dialog, AssistantReply reply, boolean readAloud) {
+        answer.removeAllViews();
+        addText(answer, reply.answer(), 17, INK, false);
+        if (reply.action() != null) addButton(answer, reply.actionLabel(), true, () -> {
+            dialog.dismiss();
+            reply.action().run();
+        });
+        addButton(answer, "Read aloud", false, () -> voice.speak(reply.answer()));
+        if (readAloud) voice.speak(reply.answer());
+    }
+
+    private JSONObject suggestedOpportunity() {
+        ZonedDateTime now = ZonedDateTime.now();
+        return opportunities.stream().filter(this::active)
+            .filter(item -> completed(item) < Planner.steps(item.optString("type")).size())
+            .filter(item -> Deadlines.all(item).isEmpty() || Deadlines.next(item, now) != null)
+            .min(Comparator.comparing((JSONObject item) -> !item.optString("state").equals("Committed"))
+                .thenComparing(item -> cutoff(item) == null ? Instant.MAX : cutoff(item))).orElse(null);
+    }
+
+    private AssistantReply assistantReply(String prompt) {
+        var command = AssistantCommand.parse(prompt);
+        ZonedDateTime now = ZonedDateTime.now();
+        return switch (command.kind()) {
+            case NEXT -> suggestPrep(command);
+            case DEADLINES -> deadlineReply(now);
+            case WEEK -> weeklyReply(now);
+            case REVIEW -> {
+                long since = now.minusDays(7).toInstant().toEpochMilli();
+                long minutes = Math.round(sessions.stream().filter(s -> s.optLong("endedAt") >= since)
+                    .mapToLong(s -> s.optLong("seconds")).sum() / 60.0);
+                yield new AssistantReply("You logged " + minutes + " prep minutes in the last seven days.",
+                    "Open weekly review", () -> showWeeklyReview(now));
+            }
+            case RADAR -> {
+                long changes = radarSources.stream().filter(source -> RadarJob.result(this, source.optString("id")).optBoolean("changed")).count();
+                yield new AssistantReply("You’re following " + radarSources.size() + " sources. " + changes + " watched pages have changes to review.",
+                    "Open radar", this::showRadar);
+            }
+            case CHECK_IN -> new AssistantReply("Your check-in is ready to review. Tap Save when it looks right.",
+                "Review check-in", () -> checkInForm(todayCheckIn(), command.mood(), command.energy()));
+            case HELP -> new AssistantReply("Ask me what’s due, how to use your next 20 minutes, or how your week looks.", null, null);
+        };
+    }
+
+    private AssistantReply suggestPrep(AssistantCommand command) {
+        int time = command.minutes() > 0 ? command.minutes() : freeMinutes;
+        int energy = command.energy() > 0 ? command.energy() : energyToday();
+        JSONObject opportunity = suggestedOpportunity();
+        boolean goal = opportunity == null;
+        JSONObject item = goal ? goals.stream().filter(row -> !row.optBoolean("done")).findFirst().orElse(null) : opportunity;
+        if (item == null) return new AssistantReply("Save an opportunity or choose a weekly goal action, and I’ll suggest a prep session.",
+            "Save an opportunity", () -> opportunityForm(null, "", ""));
+        Planner.Step full = goal ? goalStep(item) : nextStep(item);
+        Planner.Step fit = Planner.fit(full, time, energy);
+        return new AssistantReply("Spend " + fit.minutes() + " minutes on " + item.optString("title") + ". " + fit.label() + ".",
+            "Start prep session", () -> startSession(item, full, fit, goal));
+    }
+
+    private AssistantReply deadlineReply(ZonedDateTime now) {
+        JSONObject match = null;
+        Deadlines.Date nearest = null;
+        for (JSONObject entry : opportunities) {
+            if (!active(entry)) continue;
+            var date = Deadlines.next(entry, now);
+            if (date != null && (nearest == null || date.at().isBefore(nearest.at()))) {
+                match = entry;
+                nearest = date;
+            }
+        }
+        if (nearest == null) return new AssistantReply("You have no upcoming dates on your active opportunities.", "Open saved opportunities",
+            () -> { tab = 1; render(); });
+        JSONObject entry = match;
+        return new AssistantReply(entry.optString("title") + " has the next date. " + nearest.label() + ".",
+            "Open prep checklist", () -> opportunityDetails(entry));
+    }
+
+    private AssistantReply weeklyReply(ZonedDateTime now) {
+        var requests = weeklyRequests(now, selectedWeeklyGoal());
+        String answer;
+        if (requests.isEmpty()) {
+            answer = "Choose a weekly goal action or commit to an opportunity to get a weekly plan.";
+        } else {
+            int minutes = requests.stream().mapToInt(request -> request.step().minutes()).sum();
+            answer = "I found " + minutes + " minutes of prep across " + requests.size() + " actions this week.";
+            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+                var busy = calendarBusy(now);
+                if (busy != null) {
+                    var first = Planner.week(now, requests, busy).stream().filter(block -> block.start() != null).findFirst().orElse(null);
+                    answer += first == null ? " I didn’t find a block that fits around your calendar." :
+                        " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
+                }
+            }
+        }
+        return new AssistantReply(answer, "Open weekly plan", this::showWeek);
     }
 
     private void applyHandoff(JSONObject file, boolean includeMood) {
