@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Opportunity Desk</string>
+    <string name="deadline_value">Deadline · %1$s</string>
+    <string name="deadline_empty">Set a deadline</string>
+</resources>

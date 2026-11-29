@@ -3,6 +3,7 @@ package app.opportunitydesk;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.List;
 
 final class Planner {
@@ -11,13 +12,13 @@ final class Planner {
 
     static List<Step> steps(String type) {
         return switch (type) {
-            case "Hackathon" -> List.of(new Step("Check rules and eligibility", 15),
+            case "Hackathon" -> Arrays.asList(new Step("Check rules and eligibility", 15),
                 new Step("Choose a project idea and team setup", 25), new Step("Draft the application", 30),
                 new Step("Review and submit the application", 15));
-            case "Internship", "Scholarship" -> List.of(new Step("Check requirements and eligibility", 15),
+            case "Internship", "Scholarship" -> Arrays.asList(new Step("Check requirements and eligibility", 15),
                 new Step("Gather your supporting materials", 25), new Step("Draft your application answers", 40),
                 new Step("Review and submit the application", 15));
-            default -> List.of(new Step("Read the details and confirm the deadline", 15),
+            default -> Arrays.asList(new Step("Read the details and confirm the deadline", 15),
                 new Step("Gather what you need to apply", 25), new Step("Complete the application", 30),
                 new Step("Review and submit", 15));
         };
@@ -30,8 +31,9 @@ final class Planner {
     }
 
     static ZonedDateTime firstSlot(ZonedDateTime now, LocalDate deadline, int minutes, List<Busy> busy) {
-        ZonedDateTime start = now.plusMinutes(14).withSecond(0).withNano(0);
+        ZonedDateTime start = now.withSecond(0).withNano(0);
         start = start.minusMinutes(start.getMinute() % 15);
+        if (start.isBefore(now)) start = start.plusMinutes(15);
         for (int day = 0; day < 7; day++) {
             LocalDate date = now.toLocalDate().plusDays(day);
             if (deadline != null && date.isAfter(deadline)) break;
