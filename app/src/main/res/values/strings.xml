@@ -7,4 +7,7 @@
     <string name="finish_speaking">Finish speaking</string>
     <string name="start_hands_free">Start hands-free</string>
     <string name="stop_hands_free">Stop hands-free</string>
+    <string name="checked_official_source">I checked the organizer’s rules and dates</string>
+    <string name="busy_weeknights">Weeknights are busy (after 5 PM)</string>
+    <string name="busy_weekends">Weekends are busy</string>
 </resources>

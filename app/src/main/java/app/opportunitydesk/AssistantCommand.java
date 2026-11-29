@@ -4,7 +4,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
-    enum Kind { NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, HELP }
+    enum Kind { NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, PREFERENCES, HELP }
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
@@ -32,7 +32,12 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
         int mood = number(MOOD, text);
         int energy = number(ENERGY, text);
         Kind kind;
-        if (text.contains("remote laptop") || text.contains("remote desktop") ||
+        if (text.contains("deadline rescue") || text.contains("missed") && (text.contains("prep") || text.contains("session"))
+            || text.contains("rescue my plan")) kind = Kind.RESCUE;
+        else if ((text.contains("compare") || text.contains("which") || text.contains("pick"))
+            && (text.contains("opportunit") || text.contains("hackathon") || text.contains("internship") || text.contains("scholarship"))) kind = Kind.COMPARE;
+        else if (text.contains("my preferences") || text.contains("assistant preferences")) kind = Kind.PREFERENCES;
+        else if (text.contains("remote laptop") || text.contains("remote desktop") ||
             (text.contains("laptop") && (text.contains("connect") || text.contains("control")))) kind = Kind.REMOTE;
         else if (text.contains("check-in") || text.contains("check in") || text.contains("log mood") || mood > 0) kind = Kind.CHECK_IN;
         else if (text.contains("review") || text.contains("how am i doing") || text.contains("progress")) kind = Kind.REVIEW;

@@ -11,6 +11,14 @@ final class Planner {
     record Step(String label, int minutes) {}
     record Request(String id, String title, Step step, Instant cutoff) {}
     record Block(Request request, ZonedDateTime start) {}
+    record Hours(boolean weeknightsBusy, boolean weekendsBusy) {
+        static final Hours DEFAULT = new Hours(false, false);
+        java.time.LocalTime close(LocalDate day) {
+            boolean weekend = day.getDayOfWeek().getValue() >= 6;
+            if (weekend && weekendsBusy) return java.time.LocalTime.of(9, 0);
+            return java.time.LocalTime.of(!weekend && weeknightsBusy ? 17 : 21, 0);
+        }
+    }
 
     static List<Step> steps(String type) {
         return switch (type) {
@@ -33,13 +41,17 @@ final class Planner {
     }
 
     static ZonedDateTime firstSlotBefore(ZonedDateTime now, Instant cutoff, int minutes, List<Busy> busy) {
+        return firstSlotBefore(now, cutoff, minutes, busy, Hours.DEFAULT);
+    }
+
+    static ZonedDateTime firstSlotBefore(ZonedDateTime now, Instant cutoff, int minutes, List<Busy> busy, Hours hours) {
         ZonedDateTime start = now.withSecond(0).withNano(0);
         start = start.minusMinutes(start.getMinute() % 15);
         if (start.isBefore(now)) start = start.plusMinutes(15);
         for (int day = 0; day < 7; day++) {
             LocalDate date = now.toLocalDate().plusDays(day);
             ZonedDateTime cursor = date.atTime(9, 0).atZone(now.getZone());
-            ZonedDateTime close = date.atTime(21, 0).atZone(now.getZone());
+            ZonedDateTime close = date.atTime(hours.close(date)).atZone(now.getZone());
             if (cursor.isBefore(start)) cursor = start;
             while (!cursor.plusMinutes(minutes).isAfter(close)) {
                 Instant from = cursor.toInstant();
@@ -55,11 +67,15 @@ final class Planner {
     }
 
     static List<Block> week(ZonedDateTime now, List<Request> requests, List<Busy> calendar) {
+        return week(now, requests, calendar, Hours.DEFAULT);
+    }
+
+    static List<Block> week(ZonedDateTime now, List<Request> requests, List<Busy> calendar, Hours hours) {
         var occupied = new java.util.ArrayList<>(calendar);
         var blocks = new java.util.ArrayList<Block>();
         for (Request request : requests) {
             int minutes = request.step().minutes();
-            ZonedDateTime start = firstSlotBefore(now, request.cutoff(), minutes, occupied);
+            ZonedDateTime start = firstSlotBefore(now, request.cutoff(), minutes, occupied, hours);
             blocks.add(new Block(request, start));
             if (start != null) occupied.add(new Busy(start.toInstant(), start.plusMinutes(minutes).toInstant()));
         }

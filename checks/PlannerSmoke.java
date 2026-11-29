@@ -34,10 +34,46 @@ public final class PlannerSmoke {
         check(AssistantCommand.noteText("I think I might remember this").isEmpty(), "casual speech is not a note");
         check(AssistantCommand.research("Research the hackathon eligibility"), "explicit research");
         check(!AssistantCommand.research("Read my private notes"), "unsupported text does not go to research");
+        check(AssistantCommand.parse("Which hackathon should I pick?").kind() == AssistantCommand.Kind.COMPARE, "voice comparison");
+        check(AssistantCommand.parse("I missed a prep session").kind() == AssistantCommand.Kind.RESCUE, "voice rescue");
+        check(OpportunityAdvice.preference("Weeknights are busy").weeknightsBusy(), "remember weeknights");
+        check(OpportunityAdvice.preference("I want more opportunities where I can practice pitching").topic().equals("pitching"), "remember topic");
+        check(OpportunityAdvice.matches("Design and pitches", "pitching, machine learning", "").equals(List.of("pitching")), "topic matching");
+        adviceChecks(now.withHour(9).withMinute(0).withSecond(0));
         System.out.println("Planner and assistant checks passed.");
     }
 
     private static void check(boolean condition, String reason) {
         if (!condition) throw new AssertionError(reason);
+    }
+
+    private static void adviceChecks(ZonedDateTime now) {
+        var tasks = List.of(
+            new OpportunityAdvice.Task(0, new Planner.Step("Eligibility", 20)),
+            new OpportunityAdvice.Task(1, new Planner.Step("Idea", 30)),
+            new OpportunityAdvice.Task(2, new Planner.Step("Draft", 25)),
+            new OpportunityAdvice.Task(3, new Planner.Step("Submit", 20)));
+        var hours = Planner.Hours.DEFAULT;
+        var noEvents = List.<Planner.Busy>of();
+        var feasible = new OpportunityAdvice.Candidate("1", "Pitch event", OpportunityAdvice.Eligibility.ELIGIBLE,
+            List.of("pitching"), now.plusHours(3).toInstant(), false, false, true, null, false, tasks, false);
+        var event = new Planner.Busy(now.plusHours(1).toInstant(), now.plusHours(2).toInstant());
+        var conflict = new OpportunityAdvice.Candidate("2", "Conflicting event", OpportunityAdvice.Eligibility.ELIGIBLE,
+            List.of("pitching"), now.plusHours(3).toInstant(), false, false, true, event, false, tasks, true);
+        var ranks = OpportunityAdvice.rank(List.of(conflict, feasible), now, List.of(event), hours);
+        check(ranks.get(0).candidate().id().equals("1") && ranks.get(1).fit() == OpportunityAdvice.Fit.CONFLICT, "calendar conflict ranks last");
+        check(OpportunityAdvice.rank(List.of(feasible), now, null, hours).get(0).tentative(), "no calendar does not imply fit");
+        check(OpportunityAdvice.rescue(feasible, now, noEvents, hours, true).kind() == OpportunityAdvice.RescueKind.RESCHEDULE, "replan missed prep");
+        var tight = new OpportunityAdvice.Candidate("3", "Tight deadline", OpportunityAdvice.Eligibility.UNKNOWN,
+            List.of(), now.plusMinutes(55).toInstant(), false, false, false, null, false, tasks, false);
+        var shorter = OpportunityAdvice.rescue(tight, now, noEvents, hours, true);
+        check(shorter.kind() == OpportunityAdvice.RescueKind.SHORTEN, "shorter prep fits");
+        check(shorter.slots().get(0).task().step().label().equals("Eligibility")
+            && shorter.slots().get(3).task().step().label().equals("Submit"), "keep essential steps");
+        check(OpportunityAdvice.rescue(tight, now.plusMinutes(50), noEvents, hours, true).kind()
+            == OpportunityAdvice.RescueKind.PASS, "too little prep time flags passing");
+        var evening = now.withHour(18);
+        check(Planner.firstSlotBefore(evening, evening.plusHours(2).toInstant(), 20, noEvents,
+            new Planner.Hours(true, false)) == null, "avoid flagged weeknights");
     }
 }

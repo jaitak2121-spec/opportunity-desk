@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private static final String[] TABS = {"Today", "Saved", "Goals", "Check-in"};
     private static final String[] TYPES = {"Hackathon", "Internship", "Scholarship", "Other"};
     private static final String[] STATES = {"Considering", "Committed", "Passed", "Finished"};
+    private static final String[] ELIGIBILITY = {"Not checked", "Eligible", "Ineligible"};
     private final List<JSONObject> opportunities = new ArrayList<>();
     private final List<JSONObject> goals = new ArrayList<>();
     private final List<JSONObject> checkIns = new ArrayList<>();
@@ -194,6 +195,13 @@ public final class MainActivity extends Activity {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
         addButton(page, "Talk to Desk Assistant", true, () -> showAssistant("", false));
         addButton(page, "Plan the next 7 days", false, this::showWeek);
+        addButton(page, "Deadline rescue", false, this::chooseDeadlineRescue);
+        opportunities.stream().filter(this::active).filter(item -> missedPrep(item) > 0).findFirst().ifPresent(item -> {
+            var alert = card(page, MINT);
+            addText(alert, "Prep plan slipped", 18, INK, true);
+            addText(alert, item.optString("title") + " has a prep block with no progress logged.", 15, MUTED, false);
+            addButton(alert, "Review deadline rescue", false, () -> showDeadlineRescue(item));
+        });
         addButton(page, "Remote laptop", false, this::showRemoteLaptop);
         showActiveSession();
         addButton(page, "Available time · " + freeMinutes + " min", false, () -> {
@@ -245,6 +253,8 @@ public final class MainActivity extends Activity {
     private void showSaved() {
         heading("Opportunities", "Keep deadlines and your next prep step together.");
         addButton(page, "Save an opportunity", true, () -> opportunityForm(null, "", ""));
+        addButton(page, "Compare opportunities", false, this::chooseComparison);
+        addButton(page, "Assistant preferences", false, this::showPreferences);
         addButton(page, "Voice notes", false, this::showAssistantNotes);
         long unread = radarSources.stream().filter(source -> RadarJob.result(this, source.optString("id")).optBoolean("changed")).count();
         addButton(page, unread == 0 ? "Opportunity radar" : "Opportunity radar · " + unread + " changed", false, this::showRadar);
@@ -259,6 +269,376 @@ public final class MainActivity extends Activity {
             addText(card, deadlineLabel(entry), 15, MUTED, false);
             addButton(card, "View prep", false, () -> opportunityDetails(entry));
         }
+    }
+
+    private Planner.Hours planningHours() {
+        var prefs = getPreferences(MODE_PRIVATE);
+        return new Planner.Hours(prefs.getBoolean("weeknightsBusy", false), prefs.getBoolean("weekendsBusy", false));
+    }
+
+    private String preferredTopics() {
+        return getPreferences(MODE_PRIVATE).getString("preferredTopics", "");
+    }
+
+    private void showPreferences() {
+        var form = dialogBody();
+        var hours = planningHours();
+        EditText topics = field(form, "Skills and topics to prioritize, separated by commas", preferredTopics());
+        var weeknights = new android.widget.CheckBox(this);
+        weeknights.setText(R.string.busy_weeknights);
+        weeknights.setChecked(hours.weeknightsBusy());
+        form.addView(weeknights);
+        var weekends = new android.widget.CheckBox(this);
+        weekends.setText(R.string.busy_weekends);
+        weekends.setChecked(hours.weekendsBusy());
+        form.addView(weekends);
+        addText(form, "These preferences stay on your phone and affect opportunity rankings and suggested prep blocks.", 15, MUTED, false);
+        AlertDialog dialog = formDialog("Assistant preferences", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (value(topics).length() > 800) {
+                topics.setError("Keep your topics under 800 characters.");
+                return;
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("preferredTopics", value(topics))
+                .putBoolean("weeknightsBusy", weeknights.isChecked()).putBoolean("weekendsBusy", weekends.isChecked()).apply();
+            dialog.dismiss();
+            render();
+        });
+    }
+
+    private AssistantReply rememberPreference(OpportunityAdvice.PreferenceChange change) {
+        var edit = getPreferences(MODE_PRIVATE).edit();
+        String answer;
+        if (change.weeknightsBusy() != null) {
+            edit.putBoolean("weeknightsBusy", change.weeknightsBusy());
+            answer = change.weeknightsBusy() ? "I’ll avoid weekday prep blocks after 5 PM." : "I’ll include weekday evenings when looking for prep time.";
+        } else if (change.weekendsBusy() != null) {
+            edit.putBoolean("weekendsBusy", change.weekendsBusy());
+            answer = change.weekendsBusy() ? "I’ll avoid weekend prep blocks." : "I’ll include weekends when looking for prep time.";
+        } else {
+            String topic = change.topic();
+            String existing = preferredTopics();
+            boolean present = java.util.Arrays.stream(existing.split(",")).anyMatch(item -> item.trim().equalsIgnoreCase(topic));
+            String updated = existing.isEmpty() ? topic : existing + ", " + topic;
+            if (!present && updated.length() > 800) {
+                return new AssistantReply("Your preferences are full. Edit your topic list to make room.",
+                    "Edit preferences", this::showPreferences);
+            }
+            if (!present) edit.putString("preferredTopics", updated);
+            answer = "I’ll prioritize opportunities that match " + topic + ".";
+        }
+        edit.apply();
+        return new AssistantReply(answer, "View preferences", this::showPreferences);
+    }
+
+    private EditText minuteField(LinearLayout form, String label, int minutes) {
+        EditText input = field(form, label, minutes > 0 ? Integer.toString(minutes) : "");
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        return input;
+    }
+
+    private int minutesValue(EditText input, int max) {
+        String minutes = value(input);
+        if (minutes.isEmpty()) return 0;
+        try {
+            int number = Integer.parseInt(minutes);
+            if (number >= 1 && number <= max) return number;
+        } catch (NumberFormatException ignored) {}
+        input.setError("Enter minutes from 1 to " + max);
+        return -1;
+    }
+
+    private List<OpportunityAdvice.Task> remainingPrep(JSONObject item) {
+        List<Planner.Step> steps = Planner.steps(item.optString("type"));
+        int done = completed(item);
+        int anchor = Math.max(0, Math.min(done, item.optInt("prepEstimateAt")));
+        int estimate = item.optInt("prepEstimate");
+        var remaining = new ArrayList<OpportunityAdvice.Task>();
+        for (int i = done; i < steps.size(); i++) {
+            var step = estimate(item.optString("type"), steps.get(i));
+            if (estimate > 0) {
+                int count = steps.size() - anchor;
+                int duration = Math.max(5, estimate / count + (i - anchor < estimate % count ? 1 : 0));
+                step = new Planner.Step(step.label(), duration);
+            }
+            remaining.add(new OpportunityAdvice.Task(i, step));
+        }
+        return remaining;
+    }
+
+    private List<Planner.Busy> readCalendar(ZonedDateTime now) {
+        return checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+            ? calendarBusy(now) : null;
+    }
+
+    private OpportunityAdvice.Candidate adviceCandidate(JSONObject item, ZonedDateTime now) {
+        var eligibility = switch (item.optString("eligibility")) {
+            case "Eligible" -> OpportunityAdvice.Eligibility.ELIGIBLE;
+            case "Ineligible" -> OpportunityAdvice.Eligibility.INELIGIBLE;
+            default -> OpportunityAdvice.Eligibility.UNKNOWN;
+        };
+        var remaining = remainingPrep(item);
+        var eventDate = Deadlines.get(item, Deadlines.Kind.EVENT);
+        var due = Deadlines.get(item, Deadlines.Kind.REGISTRATION);
+        if (due == null) due = Deadlines.get(item, Deadlines.Kind.SUBMISSION);
+        if (due == null) due = eventDate;
+        if (remaining.isEmpty()) due = null;
+        boolean passed = due != null && !due.at().isAfter(now);
+        Instant cutoff = due == null ? null : (due.time() == null ? due.day().atStartOfDay(due.zone()) : due.at()).toInstant();
+        Planner.Busy event = null;
+        int eventMinutes = item.optInt("eventMinutes");
+        boolean eventUnconfirmed = "Hackathon".equals(item.optString("type"));
+        if (eventDate != null) {
+            eventUnconfirmed = true;
+            if (eventDate.time() != null && eventMinutes > 0 && eventMinutes <= 10080) {
+                var start = eventDate.at();
+                var end = start.plusMinutes(eventMinutes);
+                boolean withinCalendar = !end.isAfter(now.plusDays(7)) && end.isAfter(now);
+                if (withinCalendar) {
+                    event = new Planner.Busy(start.toInstant(), end.toInstant());
+                    eventUnconfirmed = false;
+                }
+            }
+        }
+        JSONObject goal = selectedWeeklyGoal();
+        String focus = goal == null ? "" : goal.optString("title") + " " + goal.optString("month") + " " + goal.optString("week");
+        String text = item.optString("title") + " " + item.optString("type") + " " + item.optString("topics");
+        return new OpportunityAdvice.Candidate(item.optString("id"), item.optString("title"), eligibility,
+            OpportunityAdvice.matches(text, preferredTopics(), focus), cutoff, passed, due == null && !remaining.isEmpty() || due != null && due.time() == null,
+            item.optBoolean("sourceChecked"), event, eventUnconfirmed, remaining, item.optString("state").equals("Committed"));
+    }
+
+    private List<OpportunityAdvice.Ranking> rankings(List<JSONObject> items, ZonedDateTime now, List<Planner.Busy> busy) {
+        var candidates = new ArrayList<OpportunityAdvice.Candidate>();
+        for (JSONObject item : items) candidates.add(adviceCandidate(item, now));
+        return OpportunityAdvice.rank(candidates, now, busy, planningHours());
+    }
+
+    private List<JSONObject> activeOpportunities() {
+        var items = new ArrayList<JSONObject>();
+        for (JSONObject item : opportunities) if (active(item)) items.add(item);
+        return items;
+    }
+
+    private void chooseComparison() {
+        List<JSONObject> items = activeOpportunities();
+        if (items.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("Compare opportunities").setMessage("Save at least one opportunity first.")
+                .setPositiveButton("Save one", (dialog, which) -> opportunityForm(null, "", ""))
+                .setNegativeButton("Close", null).show();
+            return;
+        }
+        String[] names = items.stream().map(item -> item.optString("title")).toArray(String[]::new);
+        boolean[] selected = new boolean[items.size()];
+        for (int i = 0; i < Math.min(items.size(), 3); i++) selected[i] = true;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Choose up to 5 opportunities")
+            .setMultiChoiceItems(names, selected, (box, which, checked) -> selected[which] = checked)
+            .setPositiveButton("Compare", null).setNegativeButton("Cancel", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            var chosen = new ArrayList<JSONObject>();
+            for (int i = 0; i < selected.length; i++) if (selected[i]) chosen.add(items.get(i));
+            if (chosen.isEmpty() || chosen.size() > 5) {
+                Toast.makeText(this, "Choose one to five opportunities.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dialog.dismiss();
+            showComparison(chosen);
+        });
+    }
+
+    private String rankingSummary(List<OpportunityAdvice.Ranking> rows) {
+        var top = rows.stream().filter(row -> !row.blocked() && row.fit() != OpportunityAdvice.Fit.TOO_TIGHT).findFirst().orElse(null);
+        if (top == null) return "None of these currently looks like a good fit. Check the conflicts or run Deadline rescue.";
+        String match = top.candidate().matches().isEmpty() ? "" : " It matches " + String.join(", ", top.candidate().matches()) + ".";
+        return (top.tentative() ? "Tentative choice: " : "My pick: ") + top.candidate().title() + "." + match
+            + (top.tentative() ? " Review the unchecked details before committing." : " The saved requirements and calendar look workable.");
+    }
+
+    private void addCalendarAccess(LinearLayout target, AlertDialog owner, Runnable reopen) {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) return;
+        addButton(target, "Check my calendar", false, () -> {
+            owner.dismiss();
+            afterCalendarPermission = reopen;
+            requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
+        });
+    }
+
+    private void showComparison(List<JSONObject> items) {
+        ZonedDateTime now = ZonedDateTime.now();
+        var busy = readCalendar(now);
+        var rows = rankings(items, now, busy);
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Opportunity comparison").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        addText(content, rankingSummary(rows), 19, INK, true);
+        addText(content, "Uses your saved details and up to seven days of calendar availability.", 15, MUTED, false);
+        if (busy == null) addCalendarAccess(content, dialog, () -> showComparison(items));
+        if (items.stream().anyMatch(item -> RadarJob.isHttps(item.optString("link")))) addButton(content, "Research official rules and dates", false, () -> {
+            var prompt = new StringBuilder("Research and compare these opportunities using official organizer pages. "
+                + "Verify eligibility, registration cutoff and time zone, and state any uncertainty.\n");
+            for (JSONObject item : items) {
+                String url = item.optString("link");
+                if (RadarJob.isHttps(url) && url.length() <= 300) prompt.append(url).append('\n');
+            }
+            dialog.dismiss();
+            showAssistant(prompt.toString(), false);
+        });
+        for (var row : rows) {
+            var item = items.stream().filter(entry -> entry.optString("id").equals(row.candidate().id())).findFirst().orElse(null);
+            if (item == null) continue;
+            var card = card(content, Color.WHITE);
+            addText(card, row.candidate().title(), 22, INK, true);
+            String eligibility = switch (row.candidate().eligibility()) {
+                case ELIGIBLE -> "Marked eligible";
+                case INELIGIBLE -> "Marked ineligible";
+                case UNKNOWN -> "Eligibility needs checking";
+            };
+            addText(card, eligibility + " · " + row.minutes() + " min prep", 16, INK, false);
+            addText(card, row.candidate().datePassed() ? "The saved prep cutoff has passed." : deadlineLabel(item), 15, MUTED, false);
+            String fit = switch (row.fit()) {
+                case FITS -> "Prep fits the checked calendar window.";
+                case TOO_TIGHT -> "The full prep plan doesn’t fit in the checked window.";
+                case CONFLICT -> "The event overlaps a calendar event or a time you avoid.";
+                case UNCHECKED -> "Calendar fit hasn’t been checked.";
+                case UNKNOWN_CUTOFF -> "Set a cutoff to check prep time.";
+            };
+            addText(card, fit, 15, MUTED, false);
+            if (row.candidate().eventUnconfirmed()) addText(card, "Event time or full event availability hasn’t been checked.", 14, MUTED, false);
+            if (!row.candidate().sourceChecked()) addText(card, "Verify the organizer’s rules and dates.", 14, MUTED, false);
+            if (!row.candidate().matches().isEmpty()) addText(card, "Matches · " + String.join(", ", row.candidate().matches()), 15, TEAL, true);
+            addButton(card, "Open prep", false, () -> { dialog.dismiss(); opportunityDetails(item); });
+        }
+        dialog.show();
+    }
+
+    private void chooseDeadlineRescue() {
+        var items = activeOpportunities();
+        if (items.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("Deadline rescue").setMessage("Save an active opportunity first.")
+                .setNegativeButton("Close", null).show();
+            return;
+        }
+        if (items.size() == 1) {
+            showDeadlineRescue(items.get(0));
+            return;
+        }
+        items.sort(Comparator.comparingInt(this::missedPrep).reversed());
+        String[] names = items.stream().map(item -> item.optString("title")).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Which plan needs help?")
+            .setItems(names, (dialog, which) -> showDeadlineRescue(items.get(which)))
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private int missedPrep(JSONObject item) {
+        int missed = 0;
+        JSONArray saved = item.optJSONArray("prepPlan");
+        long now = System.currentTimeMillis();
+        int done = completed(item);
+        JSONObject running = activeSession();
+        for (int i = 0; saved != null && i < saved.length(); i++) {
+            JSONObject row = saved.optJSONObject(i);
+            if (row == null || row.optInt("index", -1) < done || row.optLong("end") > now) continue;
+            if (row.optLong("start") <= 0 || row.optLong("end") <= row.optLong("start")) continue;
+            if (item.optString("id").equals(running.optString("itemId")) &&
+                running.optString("step").equals(row.optString("label")) && running.optLong("startedAt") < row.optLong("end")) continue;
+            boolean logged = sessions.stream().anyMatch(session ->
+                item.optString("id").equals(session.optString("itemId")) &&
+                row.optString("label").equals(session.optString("step")) &&
+                session.optLong("startedAt") < row.optLong("end") && session.optLong("endedAt") > row.optLong("start"));
+            if (!logged) missed++;
+        }
+        return missed;
+    }
+
+    private String rescueSummary(OpportunityAdvice.Candidate item, OpportunityAdvice.Rescue plan) {
+        return switch (plan.kind()) {
+            case COMPLETE -> "Your preparation checklist is complete.";
+            case CHECK -> "Check the cutoff and your calendar before deciding. I can’t confirm a workable plan in the next seven days.";
+            case PASS -> item.datePassed() ? "The saved prep cutoff has passed. Consider passing."
+                : item.eligibility() == OpportunityAdvice.Eligibility.INELIGIBLE ? "You marked this ineligible. Consider passing."
+                : "There’s a conflict or too little prep time before the cutoff. Consider passing or checking the organizer’s options.";
+            case FULL -> "Your full prep plan fits before the cutoff.";
+            case RESCHEDULE -> "You can still fit the full prep plan. Here’s when to move the remaining steps.";
+            case SHORTEN -> "A shorter plan fits. Focus on a first pass for each step and keep the eligibility check and submission.";
+        };
+    }
+
+    private void showDeadlineRescue(JSONObject item) {
+        var now = ZonedDateTime.now();
+        var calendar = readCalendar(now);
+        var candidate = adviceCandidate(item, now);
+        int missed = missedPrep(item);
+        var plan = OpportunityAdvice.rescue(candidate, now, calendar, planningHours(), missed > 0);
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Deadline rescue").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        addText(content, item.optString("title"), 22, INK, true);
+        addText(content, rescueSummary(candidate, plan), 16, INK, false);
+        if (missed > 0) addText(content, missed + " planned prep blocks have no progress logged.", 15, TEAL, true);
+        if (candidate.dateUnconfirmed() || !candidate.sourceChecked()) {
+            addText(content, "Verify the cutoff against the organizer’s page before using the plan.", 15, MUTED, false);
+        }
+        if (plan.kind() == OpportunityAdvice.RescueKind.CHECK) {
+            addCalendarAccess(content, dialog, () -> showDeadlineRescue(item));
+            addButton(content, "Edit saved details", false, () -> { dialog.dismiss(); opportunityForm(item, "", ""); });
+        }
+        if (!plan.slots().isEmpty()) {
+            addButton(content, "Track this prep plan", true, () -> {
+                var saved = new JSONArray();
+                for (var slot : plan.slots()) {
+                    var row = new JSONObject();
+                    put(row, "index", slot.task().index());
+                    put(row, "label", slot.task().step().label());
+                    put(row, "start", slot.start().toInstant().toEpochMilli());
+                    put(row, "end", slot.end().toEpochMilli());
+                    saved.put(row);
+                }
+                put(item, "prepPlan", saved);
+                DeskData.touch(item);
+                save("opportunities", opportunities);
+                render();
+                Toast.makeText(this, "Prep plan saved on your phone.", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+                showTrackedPlan(item);
+            });
+            for (var slot : plan.slots()) {
+                var block = card(content, Color.WHITE);
+                addText(block, slot.task().step().label(), 17, INK, true);
+                addText(block, formatSlot(slot.start()) + " · " + slot.task().step().minutes() + " min", 15, MUTED, false);
+                addButton(block, "Review in calendar", false, () -> insertBlock(item.optString("title"), slot.task().step(), slot.start()));
+            }
+        }
+        if (item.optJSONArray("prepPlan") != null) addButton(content, "View tracked plan", false, () -> {
+            dialog.dismiss();
+            showTrackedPlan(item);
+        });
+        if (plan.kind() == OpportunityAdvice.RescueKind.PASS) addButton(content, "Mark as passed", false, () ->
+            new AlertDialog.Builder(this).setTitle("Pass on this opportunity?")
+                .setMessage("It will stay in Saved with status Passed.")
+                .setPositiveButton("Mark passed", (confirm, which) -> {
+                    put(item, "state", "Passed");
+                    DeskData.touch(item);
+                    save("opportunities", opportunities);
+                    dialog.dismiss();
+                    render();
+                }).setNegativeButton("Keep considering", null).show());
+        dialog.show();
+    }
+
+    private void showTrackedPlan(JSONObject item) {
+        var content = dialogBody();
+        JSONArray saved = item.optJSONArray("prepPlan");
+        for (int i = 0; saved != null && i < saved.length(); i++) {
+            JSONObject row = saved.optJSONObject(i);
+            if (row == null) continue;
+            var start = Instant.ofEpochMilli(row.optLong("start")).atZone(ZoneId.systemDefault());
+            long minutes = Math.max(0L, (row.optLong("end") - row.optLong("start")) / 60000);
+            String mark = row.optInt("index") < completed(item) ? "Done · " : "";
+            addText(content, mark + row.optString("label") + "\n" + formatSlot(start) + " · " + minutes + " min", 16, INK, false);
+        }
+        addText(content, "Tracking here keeps the plan on your phone. Use Review in calendar to save an event separately.", 15, MUTED, false);
+        new AlertDialog.Builder(this).setTitle("Tracked prep plan").setView(scroll(content))
+            .setNegativeButton("Close", null).show();
     }
 
     private void opportunityForm(JSONObject existing, String title, String link) {
@@ -279,6 +659,14 @@ public final class MainActivity extends Activity {
             }));
             form.addView(date);
         }
+        Spinner eligibility = select(form, "Eligibility", ELIGIBILITY, index(ELIGIBILITY, entry.optString("eligibility")));
+        EditText topics = field(form, "Opportunity topics, e.g. pitching, design", entry.optString("topics"));
+        EditText estimate = minuteField(form, "Remaining prep estimate in minutes (optional)", entry.optInt("prepEstimate"));
+        EditText duration = minuteField(form, "Event duration in minutes (optional)", entry.optInt("eventMinutes"));
+        var sourceChecked = new android.widget.CheckBox(this);
+        sourceChecked.setText(R.string.checked_official_source);
+        sourceChecked.setChecked(entry.optBoolean("sourceChecked"));
+        form.addView(sourceChecked);
         EditText notes = field(form, "Notes", entry.optString("notes"));
         AlertDialog dialog = formDialog(existing == null ? "Save an opportunity" : "Edit opportunity", form);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -288,8 +676,27 @@ public final class MainActivity extends Activity {
                 source.setError("Enter an http or https link");
                 return;
             }
+            int prep = minutesValue(estimate, 1440);
+            int eventMinutes = minutesValue(duration, 10080);
+            if (prep < 0 || eventMinutes < 0) return;
+            if (sourceChecked.isChecked() && url.isEmpty()) {
+                source.setError("Add the organizer’s source link first.");
+                return;
+            }
             String type = kind.getSelectedItem().toString();
-            if (!type.equals(entry.optString("type"))) {
+            int previousPrep = entry.optInt("prepEstimate");
+            boolean changedType = !type.equals(entry.optString("type"));
+            boolean changedPlan = changedType || prep != previousPrep
+                || eventMinutes != entry.optInt("eventMinutes");
+            boolean changedSource = !url.equals(entry.optString("link"));
+            for (var label : Deadlines.Kind.values()) {
+                if (!java.util.Objects.equals(Deadlines.get(entry, label), dates.get(label))) {
+                    changedPlan = true;
+                    changedSource = true;
+                }
+            }
+            if (changedPlan) entry.remove("prepPlan");
+            if (changedType) {
                 put(entry, "completed", 0);
                 entry.remove("stepCompletedAt");
             }
@@ -297,6 +704,13 @@ public final class MainActivity extends Activity {
             put(entry, "link", url);
             put(entry, "type", type);
             put(entry, "state", state.getSelectedItem().toString());
+            put(entry, "topics", value(topics));
+            put(entry, "eligibility", eligibility.getSelectedItem().toString());
+            put(entry, "prepEstimate", prep);
+            put(entry, "prepEstimateAt", prep != 0 && (existing == null || changedType || prep != previousPrep
+                || !entry.has("prepEstimateAt")) ? completed(entry) : entry.optInt("prepEstimateAt"));
+            put(entry, "eventMinutes", eventMinutes);
+            put(entry, "sourceChecked", sourceChecked.isChecked() && (!changedSource || !entry.optBoolean("sourceChecked")));
             for (var label : Deadlines.Kind.values()) Deadlines.set(entry, label, dates.get(label));
             put(entry, "notes", value(notes));
             DeskData.touch(entry);
@@ -324,6 +738,7 @@ public final class MainActivity extends Activity {
             var next = nextStep(entry);
             var suggested = Planner.fit(next, freeMinutes, energyToday());
             addButton(content, "Find prep time", false, () -> planBlock(entry.optString("title"), cutoff(entry), suggested));
+            addButton(content, "Deadline rescue", false, () -> { dialog.dismiss(); showDeadlineRescue(entry); });
             addButton(content, "Start " + suggested.minutes() + "-minute prep", false, () -> {
                 dialog.dismiss();
                 startSession(entry, next, suggested, false);
@@ -532,7 +947,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
             return;
         }
-        ZonedDateTime start = Planner.firstSlotBefore(now, cutoff, step.minutes(), busy);
+        ZonedDateTime start = Planner.firstSlotBefore(now, cutoff, step.minutes(), busy, planningHours());
         String message = start == null ? "No free block found in the next seven days before the cutoff."
             : formatSlot(start) + " · " + step.minutes() + " min\n" + step.label();
         new AlertDialog.Builder(this).setTitle(start == null ? "Find another time" : "Suggested prep block").setMessage(message)
@@ -713,7 +1128,7 @@ public final class MainActivity extends Activity {
             }).show();
         });
         if (requests.isEmpty()) addText(content, "Commit to an opportunity or set a weekly goal action to get a plan.", 16, MUTED, false);
-        for (Planner.Block block : Planner.week(now, requests, busy == null ? java.util.Collections.emptyList() : busy)) {
+        for (Planner.Block block : Planner.week(now, requests, busy == null ? java.util.Collections.emptyList() : busy, planningHours())) {
             var request = block.request();
             var step = request.step();
             LinearLayout row = card(content, Color.WHITE);
@@ -799,8 +1214,7 @@ public final class MainActivity extends Activity {
     }
 
     private Planner.Step nextStep(JSONObject item) {
-        var step = Planner.steps(item.optString("type")).get(completed(item));
-        return estimate(item.optString("type"), step);
+        return remainingPrep(item).get(0).step();
     }
 
     private void setPrepProgress(JSONObject item, int count) {
@@ -1089,7 +1503,13 @@ public final class MainActivity extends Activity {
             }
             boolean previous = AssistantCommand.savePrevious(prompt);
             String note = previous ? lastText : AssistantCommand.noteText(prompt);
-            if (!note.isEmpty()) {
+            var preference = OpportunityAdvice.preference(note.isEmpty() ? prompt : note);
+            if (!previous && preference != null) {
+                AssistantReply reply = rememberPreference(preference);
+                lastText = reply.answer();
+                showAssistantReply(answer, dialog, reply, false);
+                announce(reply.answer(), spoken);
+            } else if (!note.isEmpty()) {
                 saveAssistantNote(note);
                 lastText = note;
                 respond("Saved to Voice notes.", spoken, this::openNotes);
@@ -1298,7 +1718,7 @@ public final class MainActivity extends Activity {
         var now = ZonedDateTime.now();
         var busy = calendarBusy(now);
         if (busy == null) return "";
-        var block = Planner.firstSlotBefore(now, found.cutoff(), found.prepMinutes(), busy);
+        var block = Planner.firstSlotBefore(now, found.cutoff(), found.prepMinutes(), busy, planningHours());
         return block == null ? "No single " + found.prepMinutes() + "-minute calendar block fits in the next seven days before the reported cutoff."
             : "Your calendar has a single " + found.prepMinutes() + "-minute block on " + formatSlot(block)
                 + " before the reported cutoff.";
@@ -1409,6 +1829,15 @@ public final class MainActivity extends Activity {
         ZonedDateTime now = ZonedDateTime.now();
         return switch (command.kind()) {
             case NEXT -> suggestPrep(command);
+            case COMPARE -> {
+                var items = activeOpportunities();
+                yield new AssistantReply(items.isEmpty() ? "Save opportunities first so I can compare them."
+                    : rankingSummary(rankings(items, now, readCalendar(now))), "Compare opportunities", this::chooseComparison);
+            }
+            case RESCUE -> new AssistantReply("Choose the opportunity you want to replan. I’ll check your remaining prep and cutoff.",
+                "Open deadline rescue", this::chooseDeadlineRescue);
+            case PREFERENCES -> new AssistantReply("You can review your topics and available hours in Assistant preferences.",
+                "View preferences", this::showPreferences);
             case DEADLINES -> deadlineReply(now);
             case WEEK -> weeklyReply(now);
             case REVIEW -> {
@@ -1531,7 +1960,7 @@ public final class MainActivity extends Activity {
             if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
                 var busy = calendarBusy(now);
                 if (busy != null) {
-                    var first = Planner.week(now, requests, busy).stream().filter(block -> block.start() != null).findFirst().orElse(null);
+                    var first = Planner.week(now, requests, busy, planningHours()).stream().filter(block -> block.start() != null).findFirst().orElse(null);
                     answer += first == null ? " I didn’t find a block that fits around your calendar." :
                         " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
                 }
