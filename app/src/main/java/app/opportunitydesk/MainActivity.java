@@ -58,6 +58,10 @@ public final class MainActivity extends Activity {
     private Runnable afterCalendarPermission;
     private boolean handoffMood;
     private final VoiceOutput voice = new VoiceOutput(this);
+    private final VoiceInput microphone = new VoiceInput(this);
+    private java.util.function.Consumer<Boolean> microphonePermission;
+    private java.util.function.Consumer<String> phoneSpeechResult;
+    private Runnable interruptSpeech;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -92,8 +96,15 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        microphone.cancel();
         voice.close();
         super.onDestroy();
+    }
+
+    @Override protected void onStop() {
+        if (interruptSpeech != null && microphone.isListening()) interruptSpeech.run();
+        voice.stop();
+        super.onStop();
     }
 
     private void handleLaunch(Intent intent) {
@@ -183,6 +194,7 @@ public final class MainActivity extends Activity {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
         addButton(page, "Talk to Desk Assistant", true, () -> showAssistant("", false));
         addButton(page, "Plan the next 7 days", false, this::showWeek);
+        addButton(page, "Remote laptop", false, this::showRemoteLaptop);
         showActiveSession();
         addButton(page, "Available time · " + freeMinutes + " min", false, () -> {
             String[] options = {"15 minutes", "30 minutes", "60 minutes", "120 minutes"};
@@ -551,6 +563,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(requestCode, permissions, result);
+        if (requestCode == 3) {
+            var callback = microphonePermission;
+            microphonePermission = null;
+            if (callback != null) callback.accept(result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         if (requestCode == 2) {
             if (result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) setReminders(true);
             return;
@@ -824,7 +842,11 @@ public final class MainActivity extends Activity {
         if (request == 13) {
             var words = result == RESULT_OK && data != null
                 ? data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) : null;
-            showAssistant(words == null || words.isEmpty() ? "" : words.get(0), words != null && !words.isEmpty());
+            String phrase = VoiceInput.firstWords(words);
+            var callback = phoneSpeechResult;
+            phoneSpeechResult = null;
+            if (callback != null) callback.accept(phrase);
+            else showAssistant(phrase, !phrase.isEmpty());
             return;
         }
         if ((request != 11 && request != 12) || result != RESULT_OK || data == null || data.getData() == null) return;
@@ -866,46 +888,156 @@ public final class MainActivity extends Activity {
 
     private void showAssistant(String prompt, boolean answerNow) {
         LinearLayout content = dialogBody();
+        TextView status = addText(content, "Tap Speak, then ask a question.", 16, TEAL, true);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button speak = button("Speak", true, () -> {});
+        content.addView(speak);
         EditText question = field(content, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        addText(content, "“What’s due?” · “Plan my week” · “I have 20 minutes” · “Log mood 3 energy 2”", 14, MUTED, false);
+        addText(content, "“What’s due?” · “Plan my week” · “I have 20 minutes” · “Connect to my laptop”", 14, MUTED, false);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Desk Assistant").setView(scroll(content))
             .setNegativeButton("Close", null).create();
         LinearLayout answer = column();
-        addButton(content, "Ask", true, () -> {
+        Button fallback = button("Use phone speech screen", false, () -> {});
+        fallback.setVisibility(View.GONE);
+        var speech = new AssistantSpeech(dialog, question, status, speak, fallback, answer);
+        addButton(content, "Ask", false, () -> {
+            speech.reset("You typed a question.");
             if (required(question)) showAssistantReply(answer, dialog, assistantReply(value(question)), false);
         });
-        addButton(content, "Speak", false, () -> {
-            voice.stop();
-            if (getPreferences(MODE_PRIVATE).getBoolean("voiceExplained", false)) {
-                listen(dialog);
-            } else {
-                new AlertDialog.Builder(this).setTitle("Use your phone’s speech recognition?")
-                    .setMessage("Your phone’s speech service handles the audio and may use the internet. The assistant reads planner data on your device.")
-                    .setPositiveButton("Continue", (d, which) -> {
-                        getPreferences(MODE_PRIVATE).edit().putBoolean("voiceExplained", true).apply();
-                        listen(dialog);
-                    }).setNegativeButton("Type instead", null).show();
-            }
-        });
+        content.addView(fallback);
+        speak.setOnClickListener(view -> speech.listen());
+        fallback.setOnClickListener(view -> speech.openPhoneSpeech());
         content.addView(answer);
         dialog.show();
-        dialog.setOnDismissListener(d -> voice.stop());
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        interruptSpeech = () -> speech.reset("Listening paused. Tap Speak to try again.");
+        dialog.setOnDismissListener(d -> {
+            speech.reset("");
+            interruptSpeech = null;
+            microphonePermission = null;
+            phoneSpeechResult = null;
+        });
         if (answerNow) showAssistantReply(answer, dialog, assistantReply(prompt), true);
     }
 
-    private void listen(AlertDialog dialog) {
-        Intent speech = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.ENGLISH.toLanguageTag())
-            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
-        try {
-            startActivityForResult(speech, 13);
-            dialog.dismiss();
-        } catch (android.content.ActivityNotFoundException error) {
-            Toast.makeText(this, "Speech recognition is unavailable. You can type your request.", Toast.LENGTH_LONG).show();
+    private final class AssistantSpeech implements VoiceInput.Listener {
+        final AlertDialog dialog;
+        final EditText question;
+        final TextView status;
+        final Button speak;
+        final Button fallback;
+        final LinearLayout answer;
+        boolean useSystem;
+
+        AssistantSpeech(AlertDialog dialog, EditText question, TextView status, Button speak,
+                        Button fallback, LinearLayout answer) {
+            this.dialog = dialog;
+            this.question = question;
+            this.status = status;
+            this.speak = speak;
+            this.fallback = fallback;
+            this.answer = answer;
         }
+
+        void reset(String message) {
+            microphone.cancel();
+            voice.stop();
+            speak.setEnabled(true);
+            speak.setText(R.string.speak);
+            status.setText(message);
+        }
+
+        void listen() {
+            if (microphone.isListening()) {
+                status("Recognizing your question…");
+                speak.setEnabled(false);
+                microphone.finish();
+                return;
+            }
+            voice.stop();
+            if (!useSystem && microphone.hasLocalRecognizer()) {
+                requestMicrophone(true);
+            } else if (microphone.hasSystemRecognizer()) {
+                consentToPhoneSpeech(() -> requestMicrophone(false));
+            } else {
+                openPhoneSpeech();
+            }
+        }
+
+        void requestMicrophone(boolean local) {
+            if (!dialog.isShowing()) return;
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                speak.setText(R.string.finish_speaking);
+                microphone.start(local, this);
+            } else if (getPreferences(MODE_PRIVATE).getBoolean("micPermissionAsked", false)
+                && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                failed("Microphone access is off. Allow it in Android Settings → Apps → Opportunity Desk → Permissions, or use the phone speech screen.");
+            } else {
+                status("Allow microphone access to speak here.");
+                getPreferences(MODE_PRIVATE).edit().putBoolean("micPermissionAsked", true).apply();
+                microphonePermission = granted -> {
+                    if (!dialog.isShowing()) return;
+                    if (granted) requestMicrophone(local);
+                    else failed("Microphone access was declined. Enable it in Settings or use the phone speech screen.");
+                };
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3);
+            }
+        }
+
+        void openPhoneSpeech() {
+            Intent intent = VoiceInput.request(false)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
+            if (intent.resolveActivity(getPackageManager()) == null) {
+                failed("No speech screen is installed. Enable a speech recognition service or use your keyboard’s microphone.");
+                return;
+            }
+            consentToPhoneSpeech(() -> {
+                if (!dialog.isShowing()) return;
+                try {
+                    status("Listening through your phone’s speech screen…");
+                    phoneSpeechResult = this::result;
+                    startActivityForResult(intent, 13);
+                } catch (android.content.ActivityNotFoundException | SecurityException error) {
+                    phoneSpeechResult = null;
+                    failed("Couldn’t open phone speech. Use your keyboard’s microphone or type your question.");
+                }
+            });
+        }
+
+        @Override public void status(String message) { status.setText(message); }
+
+        @Override public void result(String words) {
+            if (!dialog.isShowing()) return;
+            if (words.isEmpty()) {
+                failed("No words came through. Tap Speak to try again.");
+                return;
+            }
+            reset("Question recognized. Tap Speak to continue.");
+            question.setText(words);
+            showAssistantReply(answer, dialog, assistantReply(words), true);
+        }
+
+        @Override public void failed(String message) {
+            if (!dialog.isShowing()) return;
+            reset(message);
+            fallback.setVisibility(View.VISIBLE);
+            if (microphone.hasLocalRecognizer() && microphone.hasSystemRecognizer()
+                && message.startsWith("English speech")) useSystem = true;
+        }
+    }
+
+    private void consentToPhoneSpeech(Runnable confirmed) {
+        if (getPreferences(MODE_PRIVATE).getBoolean("voiceExplained", false)) {
+            confirmed.run();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Use your phone’s speech recognition?")
+            .setMessage("Your phone’s speech service handles the audio and may use the internet. Planner data stays in the app.")
+            .setPositiveButton("Continue", (d, which) -> {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("voiceExplained", true).apply();
+                confirmed.run();
+            }).setNegativeButton("Type instead", null).show();
     }
 
     private void showAssistantReply(LinearLayout answer, AlertDialog dialog, AssistantReply reply, boolean readAloud) {
@@ -949,8 +1081,67 @@ public final class MainActivity extends Activity {
             }
             case CHECK_IN -> new AssistantReply("Your check-in is ready to review. Tap Save when it looks right.",
                 "Review check-in", () -> checkInForm(todayCheckIn(), command.mood(), command.energy()));
+            case REMOTE -> new AssistantReply("I can open your laptop connection in RustDesk. You’ll authenticate there.",
+                "Open Remote Laptop", this::showRemoteLaptop);
             case HELP -> new AssistantReply("Ask me what’s due, how to use your next 20 minutes, or how your week looks.", null, null);
         };
+    }
+
+    private void showRemoteLaptop() {
+        LinearLayout content = dialogBody();
+        addText(content, "Use your phone as a screen, mouse, and keyboard for your laptop through RustDesk.", 16, INK, false);
+        addText(content, "Install RustDesk on both devices. On your laptop, open RustDesk and enter the ID it shows.", 15, MUTED, false);
+        EditText device = field(content, "Your laptop’s RustDesk ID",
+            getPreferences(MODE_PRIVATE).getString("remoteLaptopId", ""));
+        device.setSingleLine();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Remote laptop").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        addButton(content, "Connect in RustDesk", true, () -> {
+            String id = configuredLaptopId(device);
+            if (id.isEmpty()) return;
+            storeLaptopId(id);
+            var destination = new Uri.Builder().scheme("rustdesk").authority("connection")
+                .appendPath("new").appendPath(id).build();
+            var connection = new Intent(Intent.ACTION_VIEW, destination).setPackage("com.carriez.flutter_hbb");
+            try {
+                startActivity(connection);
+                dialog.dismiss();
+            } catch (android.content.ActivityNotFoundException | SecurityException error) {
+                new AlertDialog.Builder(this).setTitle("RustDesk is needed on this phone")
+                    .setMessage("Your laptop ID is saved. Install the official Android client, then return here and tap Connect in RustDesk.")
+                    .setPositiveButton("Open official download", (d, which) -> openRustDeskDownload())
+                    .setNegativeButton("Close", null).show();
+            }
+        });
+        addButton(content, "Save laptop ID", false, () -> {
+            String id = configuredLaptopId(device);
+            if (!id.isEmpty()) {
+                storeLaptopId(id);
+                Toast.makeText(this, "Laptop ID saved.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        addButton(content, "RustDesk download and setup", false, this::openRustDeskDownload);
+        if (!value(device).isEmpty()) addButton(content, "Forget laptop ID", false, () -> {
+            getPreferences(MODE_PRIVATE).edit().remove("remoteLaptopId").apply();
+            dialog.dismiss();
+        });
+        dialog.show();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+
+    private String configuredLaptopId(EditText device) {
+        String id = value(device).replaceAll("\\s+", "");
+        if (id.matches("[A-Za-z0-9][A-Za-z0-9_-]{2,31}")) return id;
+        device.setError("Enter the device ID shown in RustDesk.");
+        return "";
+    }
+
+    private void storeLaptopId(String id) {
+        getPreferences(MODE_PRIVATE).edit().putString("remoteLaptopId", id).apply();
+    }
+
+    private void openRustDeskDownload() {
+        launch(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/rustdesk/rustdesk/releases/latest")));
     }
 
     private AssistantReply suggestPrep(AssistantCommand command) {

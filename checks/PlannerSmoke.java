@@ -27,6 +27,8 @@ public final class PlannerSmoke {
         check(checkIn.kind() == AssistantCommand.Kind.CHECK_IN && checkIn.mood() == 3 && checkIn.energy() == 2, "spoken check-in");
         check(AssistantCommand.parse("What’s due?").kind() == AssistantCommand.Kind.DEADLINES, "nearest deadline request");
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
+        check(AssistantCommand.parse("Connect to my laptop").kind() == AssistantCommand.Kind.REMOTE, "explicit remote laptop request");
+        check(AssistantCommand.parse("What is due on my laptop?").kind() == AssistantCommand.Kind.DEADLINES, "mentioning laptop does not trigger remote access");
         System.out.println("Planner and assistant checks passed.");
     }
 
