@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import EventKit
 import Speech
 
 final class DeskWindow: NSWindow {
@@ -11,6 +12,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let settings = UserDefaults.standard
     private let audio = AVAudioEngine()
     private let speaker = AVSpeechSynthesizer()
+    private let events = EKEventStore()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var turnID: UUID?
@@ -21,6 +23,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var wake: DispatchWorkItem?
     private var active = false
     private var requestingPermission = false
+    private var calendarRequest: UUID?
     private var voiceTest = false
     private var transcript = ""
     private var pending: (String, Date)?
@@ -29,7 +32,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var window: NSWindow?
     private let status = NSTextField(labelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
-    private let reply = NSTextField(wrappingLabelWithString: "Open Safari, remember a note, or set a timer.")
+    private let reply = NSTextField(wrappingLabelWithString: "Plan your day, remember a note, or set a timer.")
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -88,7 +91,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         reply.maximumNumberOfLines = 7
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
         let help = NSButton(title: "Commands", target: self, action: #selector(showHelp))
-        let buttons = NSStackView(views: [listen, setup, help])
+        let plan = NSButton(title: "Plan my day", target: self, action: #selector(showToday))
+        let buttons = NSStackView(views: [listen, plan, setup, help])
         buttons.spacing = 10
         let stack = NSStackView(views: [title, status, buttons, heard, reply])
         stack.orientation = .vertical
@@ -119,7 +123,72 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     @objc private func showHelp() {
-        setReply("Try “Open Calendar”, “Show Downloads”, “Search for hackathons”, “Remember this: practice my pitch”, “Read my notes”, or “Set a timer for five minutes”. Say “Stop listening” to end.")
+        setReply("Try “Plan my day”, “Plan my week”, “Open Calendar”, “Search for hackathons”, “Remember this: practice my pitch”, or “Set a timer for five minutes”. Say “Stop listening” to end.")
+    }
+
+    @objc private func showToday() {
+        guard !requestingPermission else { return }
+        stop("Microphone off")
+        showSchedule(week: false)
+    }
+
+    private func showSchedule(week: Bool) {
+        guard !requestingPermission else { return }
+        setReply("Checking Calendar…")
+        requestingPermission = true
+        let request = UUID()
+        calendarRequest = request
+        let spoken = active
+        Task {
+            let allowed: Bool
+            if #available(macOS 14, *) {
+                allowed = (try? await events.requestFullAccessToEvents()) == true
+            } else {
+                allowed = (try? await events.requestAccess(to: .event)) == true
+            }
+            guard calendarRequest == request else { return }
+            calendarRequest = nil
+            requestingPermission = false
+            let message = allowed ? scheduleSummary(week: week)
+                : "Allow Desk Assistant to access Calendars in System Settings, then try again."
+            if spoken && active && NSApp.isActive { say(message) }
+            else if spoken && active { stop("Microphone off · window inactive"); setReply(message) }
+            else { setReply(message) }
+        }
+    }
+
+    private func scheduleSummary(week: Bool) -> String {
+        let now = Date()
+        let calendar = Calendar.current
+        guard let day = calendar.dateInterval(of: .day, for: now),
+              let end = calendar.date(byAdding: .day, value: week ? 7 : 1, to: day.start) else {
+            return "I couldn’t determine the calendar dates."
+        }
+        let predicate = events.predicateForEvents(withStart: now, end: end, calendars: nil)
+        let upcoming = events.events(matching: predicate).filter { event in
+            event.status != .canceled && event.endDate > now && event.startDate < end
+                && !(event.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } ?? false)
+        }.sorted { $0.startDate < $1.startDate }
+        let period = week ? "over the next seven calendar days" : "for the rest of today"
+        let count = upcoming.count
+        let eventCount = count == 1 ? "one event" : "\(count) events"
+        var summary = count == 0 ? "There are no events on Calendar \(period)." : "You have \(eventCount) \(period)."
+        if let next = upcoming.first(where: { !$0.isAllDay && $0.startDate >= now }) {
+            let time = DateFormatter.localizedString(from: next.startDate, dateStyle: week ? .medium : .none, timeStyle: .short)
+            let title = (next.title ?? "").isEmpty ? "Calendar event" : (next.title ?? "")
+            summary += " Next is \(title) at \(time)."
+        }
+        if !week {
+            let busy = upcoming.filter { $0.availability != .free && $0.endDate > $0.startDate }
+                .map { DateInterval(start: $0.startDate, end: $0.endDate) }
+            if let start = DeskCommand.focusStart(now: now, day: day.start, busy: busy, calendar: calendar) {
+                let time = DateFormatter.localizedString(from: start, dateStyle: .none, timeStyle: .short)
+                summary += " You have 30 minutes for focus work starting at \(time)."
+            } else {
+                summary += " I couldn’t find a 30-minute focus block before 9 PM today."
+            }
+        }
+        return summary
     }
 
     @objc private func showSetup() {
@@ -282,6 +351,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         active = false
         voiceTest = false
         requestingPermission = false
+        calendarRequest = nil
         pending = nil
         wake?.cancel()
         wake = nil
@@ -331,9 +401,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func handle(_ command: DeskCommand) {
         switch command {
         case .stop: stop("Microphone off"); setReply("Listening stopped.")
-        case .help: say("Try open Calendar, show Downloads, search for hackathons, remember this, or set a timer for five minutes.")
+        case .help: say("Try plan my day, plan my week, open Calendar, remember this, or set a timer for five minutes.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
+        case .today: showSchedule(week: false)
+        case .week: showSchedule(week: true)
         case .openApp(let name):
             guard let identifier = DeskCommand.appIDs[name],
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
@@ -431,6 +503,14 @@ enum DeskAssistantApp {
     @MainActor static func main() {
         if CommandLine.arguments.contains("--self-test") {
             precondition(DeskCommand.parse("Hey, bro, open Safari") == .openApp("safari"))
+            precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
+            precondition(DeskCommand.parse("Plan my week") == .week)
+            let calendar = Calendar(identifier: .gregorian)
+            let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 9))!
+            let end = start.addingTimeInterval(30 * 60)
+            let busy = [DateInterval(start: start, end: end)]
+            precondition(DeskCommand.focusStart(now: start, day: start, busy: busy, calendar: calendar) == end)
+            precondition(DeskCommand.focusStart(now: start.addingTimeInterval(12 * 3600), day: start, busy: [], calendar: calendar) == nil)
             precondition(DeskCommand.parse("Set a timer for five minutes") == .timer(300))
             precondition(DeskCommand.parse("Don't set a timer for five minutes") == .unknown)
             precondition(DeskCommand.parse("Remember this: prep for Friday") == .remember("prep for Friday"))

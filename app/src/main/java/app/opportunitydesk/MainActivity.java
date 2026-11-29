@@ -196,7 +196,8 @@ public final class MainActivity extends Activity {
 
     private void showToday() {
         heading("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
-        addButton(page, "Talk to Desk Assistant", true, () -> showAssistant("", false));
+        addButton(page, "Plan my day", true, this::showDailyPlan);
+        addButton(page, "Talk to Desk Assistant", false, () -> showAssistant("", false));
         addButton(page, "Voice setup", false, this::showVoiceSetup);
         addButton(page, "Plan the next 7 days", false, this::showWeek);
         addButton(page, "Deadline rescue", false, this::chooseDeadlineRescue);
@@ -813,9 +814,13 @@ public final class MainActivity extends Activity {
     }
 
     private void goalForm(JSONObject existing) {
+        goalForm(existing, "");
+    }
+
+    private void goalForm(JSONObject existing, String draft) {
         JSONObject goal = existing == null ? new JSONObject() : existing;
         LinearLayout form = dialogBody();
-        EditText title = field(form, "Goal name", goal.optString("title"));
+        EditText title = field(form, "Goal name", goal.optString("title", draft));
         EditText longTerm = field(form, "Long term · what would success look like?", goal.optString("long"));
         EditText month = field(form, "This month · one measurable milestone", goal.optString("month"));
         EditText week = field(form, "This week · one concrete action", goal.optString("week"));
@@ -1103,6 +1108,59 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    private List<Planner.Request> dailyRequests(ZonedDateTime now) {
+        int energy = energyToday();
+        return weeklyRequests(now, selectedWeeklyGoal()).stream().map(request -> new Planner.Request(
+            request.id(), request.title(), Planner.fit(request.step(), request.step().minutes(), energy),
+            request.cutoff())).collect(java.util.stream.Collectors.toList());
+    }
+
+    private void showDailyPlan() {
+        ZonedDateTime now = ZonedDateTime.now();
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Today’s plan").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        var busy = readCalendar(now);
+        var requests = dailyRequests(now);
+        addText(content, deadlineReply(now).answer(), 16, INK, false);
+        if (requests.isEmpty()) {
+            addText(content, "Commit to an opportunity or set a weekly goal action to get a plan.", 16, MUTED, false);
+            addButton(content, "Open goals", false, () -> { dialog.dismiss(); tab = 2; render(); });
+        } else if (busy == null) {
+            addText(content, "Calendar availability is unavailable. Here are the priorities you can plan.", 16, MUTED, false);
+            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                addButton(content, "Check my calendar", true, () -> {
+                    dialog.dismiss();
+                    afterCalendarPermission = this::showDailyPlan;
+                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
+                });
+            }
+        }
+        if (busy == null) {
+            for (var request : requests) {
+                addText(content, request.title() + " · " + request.step().label() + " · " + request.step().minutes()
+                    + " min", 16, INK, false);
+            }
+        } else {
+            var blocks = Planner.today(now, requests, busy, planningHours());
+            blocks.sort(Comparator.comparing(Planner.Block::start, Comparator.nullsLast(Comparator.naturalOrder())));
+            for (var block : blocks) {
+                var request = block.request();
+                var row = card(content, Color.WHITE);
+                addText(row, request.title(), 19, INK, true);
+                addText(row, request.step().label() + " · " + request.step().minutes() + " min", 16, INK, false);
+                var start = block.start();
+                addText(row, start == null ? "No time fits today before the cutoff." : formatSlot(start), 15, MUTED, false);
+                if (start != null) addButton(row, "Review in calendar", false, () -> {
+                    dialog.dismiss();
+                    insertBlock(request.title(), request.step(), start);
+                });
+            }
+        }
+        addButton(content, "Plan the next 7 days", false, () -> { dialog.dismiss(); showWeek(); });
+        dialog.show();
+    }
+
     private void showWeek() {
         ZonedDateTime now = ZonedDateTime.now();
         LinearLayout content = dialogBody();
@@ -1357,7 +1415,7 @@ public final class MainActivity extends Activity {
         if (!microphoneTest) content.addView(handsFree);
         EditText question = field(content, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        if (!microphoneTest) addText(content, "“Remember this…” · “Research this hackathon…” · “What’s due?”", 14, MUTED, false);
+        if (!microphoneTest) addText(content, "“Plan my day” · “Plan my week” · “Research this hackathon…”", 14, MUTED, false);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(microphoneTest ? "Microphone test" : "Desk Assistant").setView(scroll(content))
             .setNegativeButton("Close", null).create();
         LinearLayout answer = column();
@@ -1560,8 +1618,15 @@ public final class MainActivity extends Activity {
             }
             boolean previous = AssistantCommand.savePrevious(prompt);
             String note = previous ? lastText : AssistantCommand.noteText(prompt);
+            String goal = AssistantCommand.goalText(prompt);
             var preference = OpportunityAdvice.preference(note.isEmpty() ? prompt : note);
-            if (!previous && preference != null) {
+            if (!goal.isEmpty()) {
+                var reply = new AssistantReply("Your goal draft is ready. Add a monthly milestone and a first action for this week.",
+                    "Review goal plan", () -> goalForm(null, goal));
+                lastText = reply.answer();
+                showAssistantReply(answer, dialog, reply, false);
+                announce(reply.answer(), spoken);
+            } else if (!previous && preference != null) {
                 AssistantReply reply = rememberPreference(preference);
                 lastText = reply.answer();
                 showAssistantReply(answer, dialog, reply, false);
@@ -1885,6 +1950,7 @@ public final class MainActivity extends Activity {
         var command = AssistantCommand.parse(prompt);
         ZonedDateTime now = ZonedDateTime.now();
         return switch (command.kind()) {
+            case TODAY -> dailyReply(now);
             case NEXT -> suggestPrep(command);
             case COMPARE -> {
                 var items = activeOpportunities();
@@ -2004,6 +2070,25 @@ public final class MainActivity extends Activity {
         JSONObject entry = match;
         return new AssistantReply(entry.optString("title") + " has the next date. " + nearest.label() + ".",
             "Open prep checklist", () -> opportunityDetails(entry));
+    }
+
+    private AssistantReply dailyReply(ZonedDateTime now) {
+        var requests = dailyRequests(now);
+        if (requests.isEmpty()) return new AssistantReply("Choose a weekly goal action or commit to an opportunity to get a daily plan.",
+            "Open today’s plan", this::showDailyPlan);
+        var busy = readCalendar(now);
+        String answer;
+        if (busy == null) {
+            answer = "Your first priority is " + requests.get(0).title() + ". Open today’s plan to check your calendar.";
+        } else {
+            var first = Planner.today(now, requests, busy, planningHours()).stream()
+                .filter(block -> block.start() != null).min(Comparator.comparing(Planner.Block::start)).orElse(null);
+            answer = first == null ? "No focus block fits today within your available hours and cutoffs."
+                : "Start with " + first.request().title() + ". " + first.request().step().label()
+                    + " for " + first.request().step().minutes() + " minutes at "
+                    + first.start().format(DateTimeFormatter.ofPattern("h:mm a")) + ".";
+        }
+        return new AssistantReply(answer + " " + deadlineReply(now).answer(), "Open today’s plan", this::showDailyPlan);
     }
 
     private AssistantReply weeklyReply(ZonedDateTime now) {

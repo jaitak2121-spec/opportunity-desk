@@ -71,11 +71,23 @@ final class Planner {
     }
 
     static List<Block> week(ZonedDateTime now, List<Request> requests, List<Busy> calendar, Hours hours) {
+        return schedule(now, requests, calendar, hours, null);
+    }
+
+    static List<Block> today(ZonedDateTime now, List<Request> requests, List<Busy> calendar, Hours hours) {
+        Instant close = now.toLocalDate().atTime(hours.close(now.toLocalDate())).atZone(now.getZone()).toInstant();
+        return schedule(now, requests, calendar, hours, close);
+    }
+
+    private static List<Block> schedule(ZonedDateTime now, List<Request> requests, List<Busy> calendar, Hours hours,
+                                         Instant horizon) {
         var occupied = new java.util.ArrayList<>(calendar);
         var blocks = new java.util.ArrayList<Block>();
         for (Request request : requests) {
             int minutes = request.step().minutes();
-            ZonedDateTime start = firstSlotBefore(now, request.cutoff(), minutes, occupied, hours);
+            Instant cutoff = request.cutoff();
+            if (horizon != null && (cutoff == null || horizon.isBefore(cutoff))) cutoff = horizon;
+            ZonedDateTime start = firstSlotBefore(now, cutoff, minutes, occupied, hours);
             blocks.add(new Block(request, start));
             if (start != null) occupied.add(new Busy(start.toInstant(), start.plusMinutes(minutes).toInstant()));
         }

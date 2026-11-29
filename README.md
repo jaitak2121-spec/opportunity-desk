@@ -12,10 +12,11 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 - Share a link to **Opportunity Desk** from Android's Share menu. Save separate registration, event, and submission dates, with optional times and time zones.
 - Open **Today** for a prep step sized to your available time and energy. Run a timer, log the time, and mark a step complete. Completed sessions refine future estimates for the same task type.
-- Use **Plan the next 7 days** to see deadlines and suggested prep blocks for up to two committed opportunities and one weekly goal. Review and save calendar events in your calendar app. The weekly review shows completed actions and logged sessions.
+- Tap **Plan my day** on Today or say **“What should I do today?”**. Desk Assistant uses your committed opportunities, weekly goal, energy check-in, and available hours to suggest focus blocks. Allow calendar access to check for conflicts. Review each block in your calendar app before saving it.
+- Use **Plan the next 7 days** or ask **“Plan my week”** to see deadlines and suggested prep blocks for up to two committed opportunities and one weekly goal. The weekly review shows completed actions and logged sessions.
 - In **Saved**, enable deadline notifications for committed opportunities. The app schedules reminders around 24 and 3 hours before a date and opens the item's prep checklist when tapped. Android battery settings can delay delivery.
 - In **Opportunity radar**, follow chosen RSS or Atom feeds, filter by topic or format, or watch a short excerpt of an HTTPS page. Review a flagged change against the source page. Dates are saved from your own confirmation.
-- In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
+- In **Goals**, define a long-term outcome, a monthly milestone, and a weekly action. Say **“Set a goal to finish my portfolio”** to open a draft. Start with a template for a hackathon, portfolio, or learning goal, or write your own.
 - In **Check-in**, optionally record mood, energy, and a note. You can review, edit, or delete past entries.
 - In **Today → Talk to Desk Assistant**, tap **Speak**, allow microphone access if prompted, and wait for **Listening… speak now**. Try “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” The assistant reads from your local planner. Voice input uses on-device recognition when available. If you choose your phone’s speech service, it may use the internet. Spoken replies use an installed offline English voice. If speech recognition is unavailable, use your keyboard’s microphone or type in the same panel.
 - Tap **Start hands-free** for follow-up turns while the assistant is open. It waits until its answer finishes speaking before listening again. **Stop hands-free**, closing the panel, leaving the app, or a speech timeout ends the session. Devices that only offer a separate phone speech screen can still use one-turn voice input.
@@ -45,6 +46,8 @@ Handoff is an explicit file transfer. Imports keep the newer version of each ite
 1. Extract the Mac ZIP and move **Desk Assistant.app** to Applications. Open it and choose **Voice setup → Test my voice**. macOS will ask for microphone and speech recognition permissions. Choose the English locale that understands you and add names or phrases if needed. The app prefers on-device speech. Apple’s online recognizer is optional.
 2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
 3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant runs only an exact match on that list.
+
+Say **“Plan my day”** or click the button in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Grant Calendar access when prompted. The Mac brief reads local Calendar data. Android goals and opportunities are stored on the phone.
 
 ### Set up “Hey, bro”
 

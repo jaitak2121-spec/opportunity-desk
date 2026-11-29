@@ -4,11 +4,12 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
-    enum Kind { NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, PREFERENCES, HELP }
+    enum Kind { TODAY, NEXT, DEADLINES, WEEK, REVIEW, RADAR, CHECK_IN, REMOTE, COMPARE, RESCUE, PREFERENCES, HELP }
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|note this)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
+    private static final Pattern GOAL = Pattern.compile("(?is)^(?:set|add|create) (?:a |my )?goal(?:\\s*:\\s*|\\s+to\\s+)(.+)$");
     private static final Pattern GREETING = Pattern.compile("(?i)^hey[, ]+bro(?:[,.:!? ]+|$)");
 
     static String withoutGreeting(String input) {
@@ -17,6 +18,11 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
 
     static String noteText(String words) {
         var match = NOTE.matcher(words.trim());
+        return match.matches() ? match.group(1).trim() : "";
+    }
+
+    static String goalText(String words) {
+        var match = GOAL.matcher(withoutGreeting(words));
         return match.matches() ? match.group(1).trim() : "";
     }
 
@@ -47,6 +53,8 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
         else if (text.contains("check-in") || text.contains("check in") || text.contains("log mood") || mood > 0) kind = Kind.CHECK_IN;
         else if (text.contains("review") || text.contains("how am i doing") || text.contains("progress")) kind = Kind.REVIEW;
         else if (text.contains("deadline") || text.contains("due") || text.contains("registration")) kind = Kind.DEADLINES;
+        else if (text.trim().replaceFirst("[.!?]+$", "").matches(
+            "plan (?:my day|today)|daily (?:plan|brief|briefing)|(?:give me |show me )?my (?:daily (?:plan|brief|briefing)|plan for today)|what should i do today|what(?:'s| is) on my schedule today")) kind = Kind.TODAY;
         else if (text.contains("week") || text.contains("schedule")) kind = Kind.WEEK;
         else if (text.contains("radar") || text.contains("new opportunities") || text.contains("source")) kind = Kind.RADAR;
         else if (minutes > 0 || text.contains("prep") || text.contains("next") || text.contains("today") ||

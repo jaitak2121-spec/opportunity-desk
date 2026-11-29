@@ -1,7 +1,7 @@
 import Foundation
 
 enum DeskCommand: Equatable {
-    case stop, help, time, date, notes, confirmShortcut, cancel
+    case stop, help, time, date, today, week, notes, confirmShortcut, cancel
     case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
 
     static func parse(_ input: String) -> Self {
@@ -17,6 +17,11 @@ enum DeskCommand: Equatable {
         case "", "help", "what can you do", "show commands": return .help
         case "what time is it", "tell me the time", "time": return .time
         case "what is today", "what's the date", "what is the date", "date": return .date
+        case "plan my day", "plan today", "what should i do today", "daily brief", "daily briefing",
+             "what's on my schedule today", "what is on my schedule today", "what's on my calendar today",
+             "find time to focus": return .today
+        case "plan my week", "what's on my schedule this week", "what is on my schedule this week",
+             "what's on my calendar this week": return .week
         case "read my notes", "open my notes", "show my notes": return .notes
         case "confirm shortcut": return .confirmShortcut
         case "cancel", "cancel shortcut", "never mind": return .cancel
@@ -80,5 +85,17 @@ enum DeskCommand: Equatable {
     static func isVoiceURL(_ url: URL) -> Bool {
         url.scheme == "opportunitydesk-mac" && url.host == "listen"
             && (url.path.isEmpty || url.path == "/") && url.query == nil && url.fragment == nil && url.user == nil
+    }
+
+    static func focusStart(now: Date, day: Date, busy: [DateInterval], calendar: Calendar) -> Date? {
+        guard let open = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day),
+              let close = calendar.date(bySettingHour: 21, minute: 0, second: 0, of: day) else { return nil }
+        var start = open
+        while start.addingTimeInterval(30 * 60) <= close {
+            let end = start.addingTimeInterval(30 * 60)
+            if start >= now && !busy.contains(where: { $0.start < end && $0.end > start }) { return start }
+            start = start.addingTimeInterval(15 * 60)
+        }
+        return nil
     }
 }

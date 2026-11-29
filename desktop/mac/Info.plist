@@ -6,12 +6,14 @@
     <key>CFBundleIdentifier</key><string>app.opportunitydesk.voice</string>
     <key>CFBundleExecutable</key><string>DeskAssistant</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.5.0</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleShortVersionString</key><string>0.6.0</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Desk Assistant uses the microphone only during a voice session or microphone test you start.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Desk Assistant turns spoken commands into text. Apple’s service may be used if you enable it in Voice setup.</string>
+    <key>NSCalendarsUsageDescription</key><string>Desk Assistant reads your calendar to summarize your schedule and find free focus time.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Desk Assistant reads your calendar to summarize your schedule and find free focus time.</string>
     <key>CFBundleURLTypes</key><array><dict>
         <key>CFBundleURLName</key><string>app.opportunitydesk.voice.listen</string>
         <key>CFBundleURLSchemes</key><array><string>opportunitydesk-mac</string></array>

@@ -19,6 +19,11 @@ public final class PlannerSmoke {
         check(plan.get(1).start() == null, "overlapping task crossed its cutoff");
         check(start.plusMinutes(30).equals(plan.get(2).start()), "work blocks overlap");
         check(Planner.firstSlotBefore(now, Instant.EPOCH, 20, busy) == null, "past cutoff offered");
+        var today = Planner.today(now, requests, busy, Planner.Hours.DEFAULT);
+        check(today.equals(plan), "daily blocks respect calendar conflicts and cutoffs");
+        var late = now.withHour(20).withMinute(50);
+        check(Planner.today(late, requests, List.of(), Planner.Hours.DEFAULT).get(2).start() == null,
+            "daily plan must not propose tomorrow");
         check(Planner.fit(step, 30, 2).minutes() == 15, "low-energy step does not fit");
         check(Planner.fit(step, 10, 4).minutes() == 10, "short window does not fit");
         var prep = AssistantCommand.parse("I have twenty minutes and low energy.");
@@ -27,6 +32,8 @@ public final class PlannerSmoke {
         check(checkIn.kind() == AssistantCommand.Kind.CHECK_IN && checkIn.mood() == 3 && checkIn.energy() == 2, "spoken check-in");
         check(AssistantCommand.parse("What’s due?").kind() == AssistantCommand.Kind.DEADLINES, "nearest deadline request");
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
+        check(AssistantCommand.parse("Hey, bro, what should I do today?").kind() == AssistantCommand.Kind.TODAY, "daily plan request");
+        check(AssistantCommand.goalText("Hey, bro, set a goal to publish my portfolio").equals("publish my portfolio"), "voice goal draft");
         check(AssistantCommand.parse("Connect to my laptop").kind() == AssistantCommand.Kind.REMOTE, "explicit remote laptop request");
         check(AssistantCommand.parse("What is due on my laptop?").kind() == AssistantCommand.Kind.DEADLINES, "mentioning laptop does not trigger remote access");
         check(AssistantCommand.noteText("Remember this: test my pitch").equals("test my pitch"), "explicit note capture");
