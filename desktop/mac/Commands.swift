@@ -1,0 +1,84 @@
+import Foundation
+
+enum DeskCommand: Equatable {
+    case stop, help, time, date, notes, confirmShortcut, cancel
+    case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
+
+    static func parse(_ input: String) -> Self {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+        let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+        func rest(_ prefix: String) -> String {
+            String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        switch lower {
+        case "stop", "stop listening", "go to sleep", "end voice session": return .stop
+        case "", "help", "what can you do", "show commands": return .help
+        case "what time is it", "tell me the time", "time": return .time
+        case "what is today", "what's the date", "what is the date", "date": return .date
+        case "read my notes", "open my notes", "show my notes": return .notes
+        case "confirm shortcut": return .confirmShortcut
+        case "cancel", "cancel shortcut", "never mind": return .cancel
+        default: break
+        }
+        for prefix in ["remember this", "save a note", "take a note"] where lower.hasPrefix(prefix + " ") || lower.hasPrefix(prefix + ":") {
+            let note = rest(prefix).trimmingCharacters(in: CharacterSet(charactersIn: " :,"))
+            if !note.isEmpty { return .remember(note) }
+        }
+        for prefix in ["search the web for ", "search for ", "look up "] where lower.hasPrefix(prefix) {
+            let query = rest(prefix)
+            if !query.isEmpty { return .web(query) }
+        }
+        if lower.hasPrefix("run shortcut ") { return .shortcut(rest("run shortcut ").trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))) }
+        if lower.hasPrefix("open ") || lower.hasPrefix("show ") {
+            let name = String(lower.dropFirst(5))
+            if ["downloads", "documents", "desktop", "home"].contains(name) { return .folder(name) }
+            if lower.hasPrefix("open ") { return .openApp(name) }
+        }
+        if ["set a timer", "set timer", "start a timer", "start timer", "timer for"].contains(where: { lower.hasPrefix($0 + " ") }),
+           let duration = timerSeconds(lower) { return .timer(duration) }
+        return .unknown
+    }
+
+    private static func timerSeconds(_ text: String) -> Int? {
+        let tokens = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let names = ["one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                     "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "sixty": 60]
+        for (index, word) in tokens.enumerated() where index > 0 {
+            guard let value = Int(tokens[index - 1]) ?? names[tokens[index - 1]], (1...3600).contains(value) else { continue }
+            let scale: Int
+            switch word {
+            case "second", "seconds": scale = 1
+            case "minute", "minutes": scale = 60
+            case "hour", "hours": scale = 3600
+            default: continue
+            }
+            let seconds = value * scale
+            if seconds <= 14400 { return seconds }
+        }
+        return nil
+    }
+
+    static let appIDs: [String: String] = [
+        "finder": "com.apple.finder", "safari": "com.apple.Safari", "mail": "com.apple.mail",
+        "notes": "com.apple.Notes", "calendar": "com.apple.iCal", "reminders": "com.apple.reminders",
+        "music": "com.apple.Music", "photos": "com.apple.Photos", "messages": "com.apple.iChat",
+        "calculator": "com.apple.calculator", "settings": "com.apple.systempreferences",
+        "system settings": "com.apple.systempreferences", "shortcuts": "com.apple.shortcuts",
+        "chrome": "com.google.Chrome", "firefox": "org.mozilla.firefox", "code": "com.microsoft.VSCode",
+        "visual studio code": "com.microsoft.VSCode", "rustdesk": "com.carriez.RustDesk"
+    ]
+
+    static func allowedShortcut(_ spoken: String, configured: String) -> String? {
+        guard !spoken.isEmpty else { return nil }
+        return configured.split(whereSeparator: { $0 == "," || $0.isNewline }).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.hasPrefix("-") && $0.caseInsensitiveCompare(spoken) == .orderedSame }
+    }
+
+    static func isVoiceURL(_ url: URL) -> Bool {
+        url.scheme == "opportunitydesk-mac" && url.host == "listen"
+            && (url.path.isEmpty || url.path == "/") && url.query == nil && url.fragment == nil && url.user == nil
+    }
+}

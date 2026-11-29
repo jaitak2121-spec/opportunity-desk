@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleName</key><string>Desk Assistant</string>
+    <key>CFBundleDisplayName</key><string>Desk Assistant</string>
+    <key>CFBundleIdentifier</key><string>app.opportunitydesk.voice</string>
+    <key>CFBundleExecutable</key><string>DeskAssistant</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
+    <key>CFBundleVersion</key><string>6</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Desk Assistant uses the microphone only during a voice session or microphone test you start.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Desk Assistant turns spoken commands into text. Apple’s service may be used if you enable it in Voice setup.</string>
+    <key>CFBundleURLTypes</key><array><dict>
+        <key>CFBundleURLName</key><string>app.opportunitydesk.voice.listen</string>
+        <key>CFBundleURLSchemes</key><array><string>opportunitydesk-mac</string></array>
+    </dict></array>
+</dict></plist>

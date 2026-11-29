@@ -5,6 +5,7 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 ## Download
 
 - [Android APK](https://github.com/jaitak2121-spec/opportunity-desk/releases/latest/download/Opportunity-Desk-Android.apk) · Android 8.0 or later
+- [Mac voice assistant ZIP](https://github.com/jaitak2121-spec/opportunity-desk/releases/latest/download/Opportunity-Desk-Mac.zip) · macOS 13 or later. Wake-phrase setup needs an Apple silicon Mac that offers Vocal Shortcuts.
 - [Desktop companion ZIP](https://github.com/jaitak2121-spec/opportunity-desk/releases/latest/download/Opportunity-Desk-Desktop.zip) · Python 3.9+ with Tkinter. On macOS, extract the ZIP and open **Open Opportunity Desk.command**. You can also run `python3 opportunity_desk.py` from the extracted folder.
 
 ## Use it
@@ -18,6 +19,7 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 - In **Check-in**, optionally record mood, energy, and a note. You can review, edit, or delete past entries.
 - In **Today → Talk to Desk Assistant**, tap **Speak**, allow microphone access if prompted, and wait for **Listening… speak now**. Try “What’s due?”, “Plan my week”, or “I have twenty minutes and low energy.” The assistant reads from your local planner. Voice input uses on-device recognition when available. If you choose your phone’s speech service, it may use the internet. Spoken replies use an installed offline English voice. If speech recognition is unavailable, use your keyboard’s microphone or type in the same panel.
 - Tap **Start hands-free** for follow-up turns while the assistant is open. It waits until its answer finishes speaking before listening again. **Stop hands-free**, closing the panel, leaving the app, or a speech timeout ends the session. Devices that only offer a separate phone speech screen can still use one-turn voice input.
+- Open **Today → Voice setup** to select your English locale, add names or terms to help recognition, and try a sample without running the command. Enable **Start listening when I open the assistant** if you want the mic to start as soon as the assistant panel opens. An optional “Hey, bro” at the beginning of a command works while listening.
 - Say **“Remember this: bring my project notes”** to save an editable text note. **“Save that”** saves the previous answer or an unrecognized question shown in the panel. Open **Saved → Voice notes** to edit or delete notes. Opportunity Desk does not store microphone audio. Voice notes stay on Android.
 - Once research is connected, try **“Research this hackathon: [name or URL]. Verify the deadline and estimate how much prep I need.”** The assistant searches the web, reads back its conclusion, and shows clickable sources. You can save the answer, choose a source for an opportunity draft, or check your calendar. Calendar checks stay on the phone. Review the organizer’s deadline before saving it.
 
@@ -37,6 +39,21 @@ The app stores entries on your device and requires no account or model API. Cale
 3. Edit prep progress, status, notes, or goal actions and select **Save handoff as…**. On Android, choose **Import edits** and pick the updated file.
 
 Handoff is an explicit file transfer. Imports keep the newer version of each item and preserve local items absent from the file. Deletions are local and may reappear if imported from an older file. A handoff file is readable JSON, so keep it private and enable mood export only when you want those notes in the file.
+
+## Talk to Desk Assistant on your Mac
+
+1. Extract the Mac ZIP and move **Desk Assistant.app** to Applications. Open it and choose **Voice setup → Test my voice**. macOS will ask for microphone and speech recognition permissions. Choose the English locale that understands you and add names or phrases if needed. The app prefers on-device speech. Apple’s online recognizer is optional.
+2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
+3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant runs only an exact match on that list.
+
+### Set up “Hey, bro”
+
+1. In Desk Assistant’s **Voice setup**, enable **Allow the Hey, bro Vocal Shortcut to start listening** and save.
+2. In the macOS **Shortcuts** app, create a shortcut named **Listen with Desk Assistant** with one **Open URLs** action pointing to `opportunitydesk-mac://listen`. Run it once to test the app opens.
+3. In **System Settings → Accessibility → Vocal Shortcuts**, choose that shortcut as the action and train the phrase **“Hey, bro”** when macOS prompts you. Then say the phrase and wait for Desk Assistant to show **Listening** before giving the command. Apple handles wake-phrase training on device. This is separate from Siri. [Apple’s Vocal Shortcuts guide](https://support.apple.com/en-mt/guide/mac-help/mchlf4548bb6/27/mac/27)
+4. For clicking controls, scrolling, and dictating into other apps, use [macOS Voice Control](https://support.apple.com/en-gb/guide/mac-help/mh40719/27/mac/27). Say **“Show numbers”** when you need to click something by voice.
+
+The ZIP is locally signed and has no Apple Developer ID notarization. If macOS blocks the downloaded copy, build it locally from this repository with Apple’s command-line tools: `sh desktop/mac/build-assistant.command`. The script prints the path to the locally built app.
 
 ## Control your laptop from Android
 

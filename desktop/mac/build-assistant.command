@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+destination=${1:-"$source_dir/build"}
+app="$destination/Desk Assistant.app"
+build_tmp=$(mktemp -d)
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+mkdir -p "$app/Contents/MacOS"
+cp "$source_dir/Info.plist" "$app/Contents/Info.plist"
+for architecture in arm64 x86_64; do
+    xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macosx13.0" -sdk "$sdk" \
+        -module-cache-path "$build_tmp/modules" "$source_dir/Commands.swift" "$source_dir/DeskAssistant.swift" \
+        -o "$build_tmp/DeskAssistant-$architecture"
+done
+xcrun lipo -create "$build_tmp/DeskAssistant-arm64" "$build_tmp/DeskAssistant-x86_64" -output "$app/Contents/MacOS/DeskAssistant"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+"$app/Contents/MacOS/DeskAssistant" --self-test
+printf 'Built %s\n' "$app"
