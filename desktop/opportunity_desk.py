@@ -84,6 +84,7 @@ class Desk:
         toolbar.pack(fill="x")
         ttk.Button(toolbar, text="Open handoff", command=self.open).pack(side="left")
         ttk.Button(toolbar, text="Save handoff as…", command=self.save).pack(side="left", padx=8)
+        ttk.Button(toolbar, text="Remote access setup", command=self.remote_setup).pack(side="left")
         self.status = ttk.Label(toolbar, text="Open a file exported from Android.")
         self.status.pack(side="left", padx=6)
 
@@ -116,6 +117,23 @@ class Desk:
             return
         if not self.dirty or messagebox.askyesno("Unsaved changes", "Close and discard edits to this copy?"):
             self.root.destroy()
+
+    def remote_setup(self):
+        panel = tk.Toplevel(self.root)
+        panel.title("Control this laptop from your phone")
+        content = ttk.Frame(panel, padding=16)
+        content.pack(fill="both", expand=True)
+        instructions = (
+            "1. Install and open RustDesk here and on your Android phone.\n\n"
+            "2. On a Mac, grant Screen Recording and Accessibility to RustDesk when you’re ready.\n\n"
+            "3. In Opportunity Desk on your phone, go to Today → Remote laptop and enter the ID shown in RustDesk here.\n\n"
+            "4. Tap Connect in RustDesk and approve or authenticate the session in RustDesk."
+        )
+        ttk.Label(content, text=instructions, justify="left", wraplength=440).pack(anchor="w")
+        ttk.Button(content, text="Get RustDesk", command=lambda: webbrowser.open(
+            "https://github.com/rustdesk/rustdesk/releases/latest")).pack(anchor="w", pady=(12, 4))
+        ttk.Button(content, text="Mac setup guide", command=lambda: webbrowser.open(
+            "https://rustdesk.com/docs/en/client/mac/")).pack(anchor="w")
 
     def open(self):
         if not self.flush():
