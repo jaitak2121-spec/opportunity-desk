@@ -161,7 +161,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let frame = NSRect(x: 0, y: 0, width: 750, height: 470)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Desk Assistant"
-        window.minSize = NSSize(width: 650, height: 400)
+        window.minSize = NSSize(width: 650, height: 435)
         window.isReleasedWhenClosed = false
         window.delegate = self
         let root = DeskSurface(frame: frame)
@@ -197,10 +197,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let progress = NSButton(title: "Focus progress", target: self, action: #selector(showFocusProgress))
         progress.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: nil)
         progress.imagePosition = .imageLeading
+        let work = NSButton(title: "Work list", target: self, action: #selector(openWorkList))
+        work.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
+        work.imagePosition = .imageLeading
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, attach] {
+        for item in [plan, week, progress, work, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -209,7 +212,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, attach])
+        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
@@ -218,6 +221,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.setCustomSpacing(4, after: plan)
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
+        rail.setCustomSpacing(4, after: work)
         rail.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(rail)
 
@@ -403,6 +407,41 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         readSharedPlan(progress: true, aloud: false)
     }
 
+    @objc private func openWorkList() {
+        stop("Microphone off")
+        showWorkList(draft: "", hindi: false)
+    }
+
+    private func showWorkList(draft: String, hindi: Bool) {
+        let existing = settings.string(forKey: "workList") ?? ""
+        let alert = NSAlert()
+        alert.messageText = draft.isEmpty ? "Work list" : "Review new tasks"
+        alert.informativeText = hindi ? "हर पंक्ति में एक काम लिखें।" : "One task per line."
+        let editor = NSTextView()
+        editor.isRichText = false
+        editor.font = .systemFont(ofSize: 15)
+        editor.string = draft.isEmpty ? existing : draft
+        editor.setAccessibilityLabel("Work list")
+        editor.isVerticallyResizable = true
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 180))
+        scroll.documentView = editor
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let edited = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty && edited.isEmpty { return }
+        let next = draft.isEmpty || existing.isEmpty ? edited : existing + "\n" + edited
+        guard next.count <= 20_000 else { setReply("Keep the work list under 20,000 characters."); return }
+        settings.set(next, forKey: "workList")
+        let message = hindi ? "काम आपकी सूची में सहेज दिए हैं।" : "Work list saved."
+        if hindi { say(message) } else { setReply(message) }
+    }
+
     private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
@@ -500,8 +539,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.messageText = "Voice setup"
         alert.informativeText = "Choose your speech language and try a sample. The assistant does not save microphone recordings."
         let language = NSPopUpButton()
-        let locales = ["en-IN", "en-US", "en-GB"]
-        language.addItems(withTitles: ["English (India)", "English (US)", "English (UK)"])
+        let locales = ["en-IN", "en-US", "en-GB", "hi-IN"]
+        language.addItems(withTitles: ["English (India)", "English (US)", "English (UK)", "हिन्दी (भारत)"])
         language.selectItem(at: locales.firstIndex(of: settings.string(forKey: "speechLanguage") ?? "en-IN") ?? 0)
         let terms = NSTextField(string: settings.string(forKey: "speechVocabulary") ?? "")
         let name = NSTextField(string: settings.string(forKey: "preferredName") ?? "")
@@ -704,7 +743,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let offline = recognizer.supportsOnDeviceRecognition
         let localVoice = ownerSamples != nil || OwnerVoice.enabled
         guard offline || (!localVoice && settings.bool(forKey: "appleSpeechAllowed")) else {
-            stop("No offline speech for this language. Choose another language in Voice setup."); return
+            stop("Offline speech is unavailable for this language. Try another language or check your Mac’s speech settings."); return
         }
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -824,6 +863,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func runTurn(_ words: String) {
         setHeard(words)
+        let draft = DeskCommand.taskDraft(words)
+        if !draft.isEmpty || DeskCommand.showTasks(words) {
+            let hindi = words.range(of: #"\p{Devanagari}"#, options: .regularExpression) != nil
+            stop("Microphone off")
+            showWorkList(draft: draft, hindi: hindi)
+            return
+        }
         let command = DeskCommand.parse(words)
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
@@ -850,7 +896,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setReply(message)
         status.stringValue = "Replying"
         let line = AVSpeechUtterance(string: message)
-        line.voice = AVSpeechSynthesisVoice(language: settings.string(forKey: "speechLanguage") ?? "en-IN")
+        let hindi = message.range(of: #"\p{Devanagari}"#, options: .regularExpression) != nil
+        let selected = settings.string(forKey: "speechLanguage") ?? "en-IN"
+        line.voice = AVSpeechSynthesisVoice(language: hindi ? "hi-IN" : selected == "hi-IN" ? "en-IN" : selected)
             ?? AVSpeechSynthesisVoice(language: "en-US")
         speaker.speak(line)
     }

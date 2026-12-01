@@ -5,6 +5,24 @@ enum DeskCommand: Equatable {
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
 
+    static func showTasks(_ words: String) -> Bool {
+        let stripped = words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
+        return ["show my tasks", "show my work list", "मेरे काम दिखाओ", "मेरी लिस्ट दिखाओ"].contains(stripped)
+    }
+
+    static func taskDraft(_ words: String) -> String {
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+        let prefix = #"(?i)^(?:write down my tasks|add(?: to)? my work list|मेरे काम लिखो|मेरी लिस्ट में जोड़ो|आज मुझे)\s*[:;,।-]?\s+"#
+        guard let range = text.range(of: prefix, options: .regularExpression) else { return "" }
+        return text[range.upperBound...]
+            .replacingOccurrences(of: #"[\n,;।]+|\s+(?:और फिर|और|फिर|and then|then)\s+"#, with: "\n", options: .regularExpression)
+            .split(separator: "\n").map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
+            }.filter { !$0.isEmpty }.prefix(30).joined(separator: "\n")
+    }
+
     static func parse(_ input: String) -> Self {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)

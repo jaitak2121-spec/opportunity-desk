@@ -337,9 +337,10 @@ public final class MainActivity extends Activity {
 
     private void showDeskSettings() {
         boolean alerts = getPreferences(MODE_PRIVATE).getBoolean("focusAlerts", false);
-        String[] options = {"Voice setup", "Assistant preferences", "Connect phone / laptop", "Remote laptop",
+        String[] options = {"Voice setup", "Work list", "Assistant preferences", "Connect phone / laptop", "Remote laptop",
             alerts ? "Turn off calendar conflict alerts" : "Enable calendar conflict alerts"};
-        Runnable[] actions = {this::showVoiceSetup, this::showPreferences, this::showHandoff, this::showRemoteLaptop, () -> setCalendarAlerts(!alerts)};
+        Runnable[] actions = {this::showVoiceSetup, () -> showWorkList("", false), this::showPreferences,
+            this::showHandoff, this::showRemoteLaptop, () -> setCalendarAlerts(!alerts)};
         new AlertDialog.Builder(this).setTitle(R.string.desk_settings).setItems(options, (dialog, which) -> actions[which].run())
             .setNegativeButton("Close", null).show();
     }
@@ -383,6 +384,7 @@ public final class MainActivity extends Activity {
         addCompactAction(shortcuts, "Plan my day", DeskIcon.Glyph.TODAY, this::showDailyPlan);
         addCompactAction(shortcuts, "Next 7 days", DeskIcon.Glyph.WEEK, this::showWeek);
         addCompactAction(planning, "Deadline rescue", DeskIcon.Glyph.CLOCK, this::chooseDeadlineRescue);
+        addCompactAction(planning, "Work list", DeskIcon.Glyph.SAVED, () -> showWorkList("", false));
         if (!focus.isEmpty()) addCompactAction(planning, "Tracked focus blocks", DeskIcon.Glyph.GOALS, this::showFocusBlocks);
 
         JSONObject latest = todayCheckIn();
@@ -2304,16 +2306,27 @@ public final class MainActivity extends Activity {
         var prefs = getPreferences(MODE_PRIVATE);
         var name = field(form, "What should I call you?", prefs.getString("preferredName", ""));
         name.setSingleLine(true);
-        String[] languages = {"Phone default", "English (India)", "English (US)", "English (UK)"};
-        String[] tags = {"", "en-IN", "en-US", "en-GB"};
+        String[] languages = {"Phone default", "English (India)", "English (US)", "English (UK)", "हिन्दी (भारत)"};
+        String[] tags = {"", "en-IN", "en-US", "en-GB", "hi-IN"};
         var language = select(form, "Speech language", languages, index(tags, prefs.getString("speechLanguage", "")));
+        var useHindiSpeech = new android.widget.CheckBox(this);
+        useHindiSpeech.setText("Use Hindi phone speech without owner voice matching");
+        useHindiSpeech.setChecked("hi-IN".equals(prefs.getString("speechLanguage", "")));
+        useHindiSpeech.setVisibility("hi-IN".equals(prefs.getString("speechLanguage", "")) ? View.VISIBLE : View.GONE);
+        form.addView(useHindiSpeech);
+        language.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                useHindiSpeech.setVisibility("hi-IN".equals(tags[position]) ? View.VISIBLE : View.GONE);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
         var words = field(form, "Names or phrases to recognize, separated by commas", prefs.getString("speechVocabulary", ""));
         var auto = new android.widget.CheckBox(this);
         auto.setText(R.string.voice_auto_start);
         auto.setChecked(prefs.getBoolean("speechAutoStart", false));
         form.addView(auto);
-        addText(form, ownerVoice.enrolled() ? "Owner voice is enrolled. Voice commands use local English recognition."
-            : "You can enroll your voice or test how Android hears a phrase.", 15, MUTED, false);
+        addText(form, ownerVoice.enrolled() ? "Owner voice matching is available in English. The profile stays saved when you switch to Hindi."
+            : "Enroll your voice for English commands or test how Android hears a phrase.", 15, MUTED, false);
         var dialog = formDialog("Voice setup", form);
         java.util.function.BooleanSupplier save = () -> {
             if (value(name).length() > 60) {
@@ -2324,7 +2337,12 @@ public final class MainActivity extends Activity {
                 words.setError("Use up to 400 characters.");
                 return false;
             }
-            prefs.edit().putString("preferredName", value(name)).putString("speechLanguage", tags[language.getSelectedItemPosition()])
+            String selected = tags[language.getSelectedItemPosition()];
+            if ("hi-IN".equals(selected) && !useHindiSpeech.isChecked()) {
+                Toast.makeText(this, "Confirm Hindi phone speech to use Hindi on this phone.", Toast.LENGTH_LONG).show();
+                return false;
+            }
+            prefs.edit().putString("preferredName", value(name)).putString("speechLanguage", selected)
                 .putString("speechVocabulary", value(words)).putBoolean("speechAutoStart", auto.isChecked()).apply();
             return true;
         };
@@ -2352,6 +2370,10 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             showVoiceSetup();
         }));
+    }
+
+    private boolean checksOwnerVoice() {
+        return ownerVoice.enrolled() && !"hi-IN".equals(getPreferences(MODE_PRIVATE).getString("speechLanguage", ""));
     }
 
     private void showVoiceEnrollment() {
@@ -2542,7 +2564,7 @@ public final class MainActivity extends Activity {
         void listen() {
             if (researching) return;
             status.removeCallbacks(listenAgain);
-            if (ownerVoice.enrolled() && !microphoneTest) {
+            if (checksOwnerVoice() && !microphoneTest) {
                 if (ownerVoice.busy()) {
                     ownerVoice.finish();
                     speak.setEnabled(false);
@@ -2570,7 +2592,7 @@ public final class MainActivity extends Activity {
             if (!dialog.isShowing()) return;
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 speak.setText(R.string.finish_speaking);
-                if (ownerVoice.enrolled() && !microphoneTest) {
+                if (checksOwnerVoice() && !microphoneTest) {
                     voice.stop();
                     fallback.setVisibility(View.GONE);
                     status("Listening on this phone… speak now.");
@@ -2592,7 +2614,7 @@ public final class MainActivity extends Activity {
         }
 
         void openPhoneSpeech() {
-            if (ownerVoice.enrolled() && !microphoneTest) {
+            if (checksOwnerVoice() && !microphoneTest) {
                 failed("Use Speak for owner voice, or type a command.");
                 return;
             }
@@ -2637,7 +2659,7 @@ public final class MainActivity extends Activity {
         @Override public void failed(String message) {
             if (!dialog.isShowing()) return;
             stopHandsFree(message);
-            fallback.setVisibility(ownerVoice.enrolled() && !microphoneTest ? View.GONE : View.VISIBLE);
+            fallback.setVisibility(checksOwnerVoice() && !microphoneTest ? View.GONE : View.VISIBLE);
             if (microphone.hasLocalRecognizer() && microphone.hasSystemRecognizer()
                 && message.startsWith("English speech")) useSystem = true;
         }
@@ -2658,6 +2680,15 @@ public final class MainActivity extends Activity {
             }
             if (prompt.length() > 6000) {
                 failed("Please shorten this request.");
+                return;
+            }
+            String tasks = WorkList.draft(prompt);
+            if (!tasks.isEmpty() || WorkList.show(prompt)) {
+                boolean hindi = WorkList.hindi(prompt);
+                String response = tasks.isEmpty() ? (hindi ? "यह रही आपकी काम की सूची।" : "Your work list is ready to open.")
+                    : (hindi ? "मैंने काम अलग कर दिए हैं। देख कर सूची में जोड़ें।" : "Review the tasks before adding them to your work list.");
+                turn(new AssistantReply(response, tasks.isEmpty() ? "Open work list" : "Review tasks",
+                    () -> showWorkList(tasks, hindi)), spoken);
                 return;
             }
             if (AssistantCommand.normalized(prompt).matches("confirm focus|start that focus session")) {
@@ -2982,6 +3013,32 @@ public final class MainActivity extends Activity {
         var rows = new JSONArray().put(note);
         for (int i = 0; i < current.length(); i++) rows.put(current.optJSONObject(i));
         getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
+    }
+
+    private void showWorkList(String draft, boolean hindi) {
+        var preferences = getPreferences(MODE_PRIVATE);
+        var form = dialogBody();
+        String saved = preferences.getString("workList", "");
+        var input = field(form, hindi ? "हर पंक्ति में एक काम" : "One task per line", draft.isEmpty() ? saved : draft);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(4);
+        var dialog = formDialog(draft.isEmpty() ? "Work list" : "Review new tasks", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String edited = value(input);
+            if (!draft.isEmpty() && edited.isEmpty()) return;
+            String current = preferences.getString("workList", "");
+            String next = draft.isEmpty() || current.isEmpty() ? edited : current + "\n" + edited;
+            if (next.length() > 20_000) {
+                input.setError("Keep your work list under 20,000 characters.");
+                return;
+            }
+            preferences.edit().putString("workList", next).apply();
+            dialog.dismiss();
+            if (!draft.isEmpty()) {
+                if (hindi) voice.speak("काम आपकी सूची में जोड़ दिए हैं।");
+                showWorkList("", hindi);
+            }
+        });
     }
 
     private void showAssistantNotes() {

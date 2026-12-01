@@ -30,14 +30,21 @@ final class VoiceOutput {
     }
 
     private void say(String text) {
-        if (ready) {
+        Locale locale = Locale.forLanguageTag(WorkList.hindi(text) ? "hi-IN" :
+            DeskData.prefs(activity).getString("speechLanguage", "en-IN").replace("hi-IN", "en-IN"));
+        String language = "hi".equals(locale.getLanguage()) ? "hi" : "en";
+        var chosen = !ready ? null : engine.getVoices().stream()
+            .filter(candidate -> !candidate.isNetworkConnectionRequired() && language.equals(candidate.getLocale().getLanguage())
+                && (candidate.getFeatures() == null || !candidate.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)))
+            .max(Comparator.comparingInt(candidate -> candidate.getLocale().equals(locale) ? 1 : 0)).orElse(null);
+        if (chosen != null && engine.setVoice(chosen) == TextToSpeech.SUCCESS) {
             // Android limits the length of a single utterance. The full answer stays on screen.
             int end = Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength());
             if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
             utterance = java.util.UUID.randomUUID().toString();
             if (engine.speak(text.substring(0, end), TextToSpeech.QUEUE_FLUSH, null, utterance) != TextToSpeech.SUCCESS) finish(utterance);
         } else if (initialized) {
-            Toast.makeText(activity, "Install an offline English voice in your phone’s text-to-speech settings.",
+            Toast.makeText(activity, "Install an offline " + ("hi".equals(language) ? "Hindi" : "English") + " voice in Android text-to-speech settings.",
                 Toast.LENGTH_LONG).show();
             finish(null);
         } else {
@@ -56,12 +63,7 @@ final class VoiceOutput {
                 @Override public void onDone(String id) { activity.runOnUiThread(() -> finish(id)); }
                 @Override public void onError(String id) { activity.runOnUiThread(() -> finish(id)); }
             });
-            var voice = engine.getVoices().stream()
-                .filter(candidate -> !candidate.isNetworkConnectionRequired() && "en".equals(candidate.getLocale().getLanguage())
-                    && (candidate.getFeatures() == null || !candidate.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)))
-                .max(Comparator.comparingInt(candidate -> candidate.getLocale().equals(Locale.getDefault()) ? 1 : 0))
-                .orElse(null);
-            ready = voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS;
+            ready = true;
         }
         String reply = waiting;
         waiting = null;
