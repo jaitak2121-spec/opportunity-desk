@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private static final String[] TYPES = {"Hackathon", "Internship", "Scholarship", "Other"};
     private static final String[] STATES = {"Considering", "Committed", "Passed", "Finished"};
     private static final String[] ELIGIBILITY = {"Not checked", "Eligible", "Ineligible"};
+    private static final int SCAN_ENGLISH_IMAGE = 16;
+    private static final int SCAN_HINDI_IMAGE = 17;
     private final List<JSONObject> opportunities = new ArrayList<>();
     private final List<JSONObject> goals = new ArrayList<>();
     private final List<JSONObject> checkIns = new ArrayList<>();
@@ -63,6 +65,7 @@ public final class MainActivity extends Activity {
     private LinearLayout page;
     private AppUpdate availableUpdate;
     private boolean checkingUpdate;
+    private boolean scanningImage;
     private long nextUpdateCheck;
     private ScrollView pageScroll;
     private int renderedTab = -1;
@@ -385,6 +388,7 @@ public final class MainActivity extends Activity {
         addCompactAction(shortcuts, "Next 7 days", DeskIcon.Glyph.WEEK, this::showWeek);
         addCompactAction(planning, "Deadline rescue", DeskIcon.Glyph.CLOCK, this::chooseDeadlineRescue);
         addCompactAction(planning, "Work list", DeskIcon.Glyph.SAVED, () -> showWorkList("", false));
+        addCompactAction(planning, "Scan image", DeskIcon.Glyph.SCAN, this::pickScanLanguage);
         if (!focus.isEmpty()) addCompactAction(planning, "Tracked focus blocks", DeskIcon.Glyph.GOALS, this::showFocusBlocks);
 
         JSONObject latest = todayCheckIn();
@@ -2114,6 +2118,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_ENGLISH_IMAGE || request == SCAN_HINDI_IMAGE) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                scanImage(data.getData(), request == SCAN_HINDI_IMAGE);
+            }
+            return;
+        }
         if (request == 13) {
             var words = result == RESULT_OK && data != null
                 ? data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) : null;
@@ -3037,13 +3047,52 @@ public final class MainActivity extends Activity {
     }
 
     private void showWorkList(String draft, boolean hindi) {
+        showWorkList(draft, hindi, false);
+    }
+
+    private void pickScanLanguage() {
+        if (scanningImage) return;
+        new AlertDialog.Builder(this).setTitle("Scan image")
+            .setItems(new String[]{"English", "हिन्दी"}, (dialog, choice) -> {
+                var picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE);
+                try {
+                    startActivityForResult(picker, choice == 0 ? SCAN_ENGLISH_IMAGE : SCAN_HINDI_IMAGE);
+                } catch (android.content.ActivityNotFoundException error) {
+                    Toast.makeText(this, "No image picker is available.", Toast.LENGTH_LONG).show();
+                }
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void scanImage(Uri image, boolean hindi) {
+        if (scanningImage) return;
+        scanningImage = true;
+        Toast.makeText(this, "Reading text from the image…", Toast.LENGTH_SHORT).show();
+        ImageScan.start(this, image, hindi, text -> runOnUiThread(() -> {
+            scanningImage = false;
+            if (isFinishing() || isDestroyed()) return;
+            if (text.isEmpty()) {
+                Toast.makeText(this, "No text found. Try a clearer image or the other language.", Toast.LENGTH_LONG).show();
+            } else {
+                showWorkList(text, hindi, true);
+            }
+        }), () -> runOnUiThread(() -> {
+            scanningImage = false;
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, "Couldn’t read that image. Try a screenshot or a clear photo.", Toast.LENGTH_LONG).show();
+            }
+        }));
+    }
+
+    private void showWorkList(String draft, boolean hindi, boolean scanned) {
         var preferences = getPreferences(MODE_PRIVATE);
         var form = dialogBody();
+        if (scanned) addText(form, "Keep the lines you want to add to your work list.", 15, MUTED, false);
         String saved = preferences.getString("workList", "");
         var input = field(form, hindi ? "हर पंक्ति में एक काम" : "One task per line", draft.isEmpty() ? saved : draft);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(4);
-        var dialog = formDialog(draft.isEmpty() ? "Work list" : "Review new tasks", form);
+        var dialog = formDialog(scanned ? "Review scanned text" : draft.isEmpty() ? "Work list" : "Review new tasks", form);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String edited = value(input);
             if (!draft.isEmpty() && edited.isEmpty()) return;

@@ -8,7 +8,7 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 
 final class DeskIcon extends Drawable {
-    enum Glyph { SPARK, TODAY, SAVED, GOALS, CHECK_IN, SETTINGS, MIC, WEEK, CLOCK }
+    enum Glyph { SPARK, TODAY, SAVED, GOALS, CHECK_IN, SETTINGS, MIC, WEEK, CLOCK, SCAN }
 
     private final Glyph glyph;
     private final int size;
@@ -71,6 +71,15 @@ final class DeskIcon extends Drawable {
             case CLOCK -> {
                 canvas.drawCircle(12, 12, 8.5f, pen);
                 path(canvas, 12, 7, 12, 12, 15.5f, 14);
+            }
+            case SCAN -> {
+                path(canvas, 3, 8, 3, 3, 8, 3);
+                path(canvas, 16, 3, 21, 3, 21, 8);
+                path(canvas, 3, 16, 3, 21, 8, 21);
+                path(canvas, 16, 21, 21, 21, 21, 16);
+                path(canvas, 7, 9, 17, 9);
+                path(canvas, 7, 12, 17, 12);
+                path(canvas, 7, 15, 13, 15);
             }
         }
         canvas.restore();

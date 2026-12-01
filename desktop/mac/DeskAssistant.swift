@@ -65,6 +65,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let heard = NSTextField(wrappingLabelWithString: "")
     private let reply = NSTextView()
     private var availableUpdate: AppUpdate?
+    private var scanningImage = false
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
     private let updateTitle = NSTextField(labelWithString: "")
@@ -158,10 +159,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func buildWindow() {
         guard window == nil else { return }
-        let frame = NSRect(x: 0, y: 0, width: 750, height: 470)
+        let frame = NSRect(x: 0, y: 0, width: 750, height: 485)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Desk Assistant"
-        window.minSize = NSSize(width: 650, height: 435)
+        window.minSize = NSSize(width: 650, height: 465)
         window.isReleasedWhenClosed = false
         window.delegate = self
         let root = DeskSurface(frame: frame)
@@ -200,10 +201,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let work = NSButton(title: "Work list", target: self, action: #selector(openWorkList))
         work.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
         work.imagePosition = .imageLeading
+        let scan = NSButton(title: "Scan image", target: self, action: #selector(scanImage))
+        scan.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
+        scan.imagePosition = .imageLeading
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, work, attach] {
+        for item in [plan, week, progress, work, scan, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -212,7 +216,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, attach])
+        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
@@ -222,6 +226,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
         rail.setCustomSpacing(4, after: work)
+        rail.setCustomSpacing(4, after: scan)
         rail.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(rail)
 
@@ -412,11 +417,37 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         showWorkList(draft: "", hindi: false)
     }
 
-    private func showWorkList(draft: String, hindi: Bool) {
+    @objc private func scanImage() {
+        guard !scanningImage else { return }
+        stop("Microphone off")
+        let panel = NSOpenPanel()
+        panel.message = "Choose a photo or screenshot with text."
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let prefersHindi = settings.string(forKey: "speechLanguage") == "hi-IN"
+        scanningImage = true
+        setReply("Reading text from the image…")
+        Task {
+            defer { scanningImage = false }
+            do {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try ImageScan.read(url, prefersHindi: prefersHindi)
+                }.value
+                guard !text.isEmpty else { setReply("No text found. Try a clearer photo or screenshot."); return }
+                setReply("Scan complete. Keep the lines you want in your work list.")
+                if window?.isVisible == true { showWorkList(draft: text, hindi: false, scanned: true) }
+            } catch {
+                setReply("Couldn’t read that image. Try a clear photo or screenshot.")
+            }
+        }
+    }
+
+    private func showWorkList(draft: String, hindi: Bool, scanned: Bool = false) {
         let existing = settings.string(forKey: "workList") ?? ""
         let alert = NSAlert()
-        alert.messageText = draft.isEmpty ? "Work list" : "Review new tasks"
-        alert.informativeText = hindi ? "एक लाइन में एक काम। एक बार देख लो, फिर सेव कर दो।" : "One task per line."
+        alert.messageText = scanned ? "Review scanned text" : draft.isEmpty ? "Work list" : "Review new tasks"
+        alert.informativeText = scanned ? "Keep the lines you want to add to your work list."
+            : hindi ? "एक लाइन में एक काम। एक बार देख लो, फिर सेव कर दो।" : "One task per line."
         let editor = NSTextView()
         editor.isRichText = false
         editor.font = .systemFont(ofSize: 15)
@@ -426,6 +457,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 180))
+        editor.frame = scroll.contentView.bounds
+        editor.minSize = NSSize(width: 0, height: scroll.contentView.bounds.height)
         scroll.documentView = editor
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
