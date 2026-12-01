@@ -10,6 +10,7 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
+- In **Desk settings → Voice setup** on Android, enter your preferred name and choose **Enroll my voice**. Record three samples to turn on local speaker matching. The owner voice uses the same audio for voice matching and English transcription. The app saves voice embeddings on the phone and discards the audio. Typed input remains available. Remove the voice profile to return to Android’s speech recognizer. Voice matching can accept recordings and should not be used as device authentication.
 - Starting with 0.8.2, Android and Mac check GitHub when opened or brought back to the foreground. A newer release shows an **Update available** banner on Android Today or in the Mac assistant. **Download update** opens the APK or ZIP in your browser so you can install it.
 - On Android, **Today** brings together the assistant, focus targets, and planning. Tap either focus card for your target history. **Desk settings** in the top right opens voice setup, assistant preferences, remote laptop, and calendar alerts.
 - Say **“Start my day”** or tap it on Today for your next busy calendar block, nearest deadline, focus progress, and a suggested prep session. Say **“Start focus”** or **“Start hackathon mode”**, then **“Confirm focus”** to start a timer.
@@ -45,8 +46,8 @@ The app stores entries on your device and requires no account or model API. Cale
 
 ## Phone and laptop
 
-1. In Android, go to **Goals → Phone / laptop handoff → Export handoff file**. Optional mood and energy notes are excluded by default.
-2. Save the JSON to a shared location you control. Choose **Link a shared handoff** on Android and **Attach plan** in Desk Assistant on Mac. They use the file for opportunities, goals, tracked blocks, focus targets, and progress. Ask the Mac assistant **“Show my prep plan”** or **“Review my progress.”**
+1. In Android, go to **Desk settings → Connect phone / laptop → Export handoff file**. Optional mood and energy notes are excluded by default.
+2. Save the JSON to a shared location you control. Choose **Link a shared handoff** on Android and **Connect phone → Choose shared plan** in Desk Assistant on Mac. They use the file for opportunities, goals, tracked blocks, focus targets, and progress. Ask the Mac assistant **“Show my prep plan”** or **“Review my progress.”**
 3. To edit the shared plan on your laptop, open the file in the desktop companion and choose **Save changes**. Tap **Refresh linked plan** on Android for laptop edits. To share Android changes back, tap **Update linked plan** when the document provider grants write access. For providers that only grant read access, export a new copy.
 
 Refresh and update are explicit actions. Imports keep the newer version of each item and preserve local items absent from the file. Deletions are local and may reappear if imported from an older file. A handoff file is readable JSON, so keep it private. Enable mood transfer only when you want to share those notes. An update preserves mood notes already in the shared file even if you leave mood transfer off.
@@ -57,7 +58,7 @@ Refresh and update are explicit actions. Imports keep the newer version of each 
 2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
 3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant checks the allowed list and asks for macOS device authentication before running it. [Apple Local Authentication](https://developer.apple.com/documentation/localauthentication/lapolicy/deviceownerauthentication)
 
-Say **“Plan my day”** or click the button in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Grant Calendar access when prompted. When a shared plan is attached, the brief also reads upcoming prep from the file and considers its tracked blocks when looking for free time.
+Say **“Plan my day”** or click **Start my day** in the Mac assistant to summarize the rest of today and find 30 minutes of free focus time between 9 AM and 9 PM. Say **“Plan my week”** for a seven-day overview. Click **Week schedule** to list upcoming calendar events and **Focus progress** to read your linked targets. Grant Calendar access when prompted. When a shared plan is attached, the brief also reads upcoming prep from the file and considers its tracked blocks when looking for free time.
 
 **Start my day** adds weekly target progress and flags conflicts. In **Voice setup → Focus routine**, optionally choose a project folder and one approved Shortcut. Say **“Start focus”** or **“Start hackathon mode,”** then **“Confirm focus.”** Desk Assistant brings up the next step, starts a 25-minute timer, and opens the configured project folder. A configured Shortcut requires device authentication. Say **“Finish focus”** to stop and log early. With a writable attached handoff, logged time counts toward the shared target after refresh on Android. If the file is unavailable, say **“Retry focus log”** after restoring access.
 
@@ -93,7 +94,7 @@ The OpenAI API key stays on the server. The Android app encrypts its separate ac
 
 ## Build
 
-Use JDK 17 and the Android 35 SDK. Open this directory in Android Studio, or use the included Gradle wrapper:
+Use JDK 17 and the Android 35 SDK. The Android build downloads pinned voice dependencies into the build directory using `sh`, `curl`, `shasum`, and `tar`. The APK includes the offline models. [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx) · [CAM++](https://github.com/modelscope/3D-Speaker) · [Moonshine](https://github.com/moonshine-ai/moonshine) Open this directory in Android Studio, or use the included Gradle wrapper:
 
 ```sh
 ./gradlew :app:assembleDebug :app:lintDebug

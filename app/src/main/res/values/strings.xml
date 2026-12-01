@@ -14,4 +14,8 @@
     <string name="busy_weeknights">Weeknights are busy (after 5 PM)</string>
     <string name="busy_weekends">Weekends are busy</string>
     <string name="voice_auto_start">Start listening when I open the assistant</string>
+    <string name="voice_sample_count">Sample %1$d of %2$d</string>
+    <string name="voice_sample_recording">Recording for five seconds. Speak now.</string>
+    <string name="voice_sample_mismatch">That sample sounds different. Try the same sentence again.</string>
+    <string name="voice_profile_save_failed">Couldn’t save the voice profile. Try again.</string>
 </resources>

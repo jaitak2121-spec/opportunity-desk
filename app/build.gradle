@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application' version '8.7.3'
 }
 
+def voiceFiles = layout.buildDirectory.dir('local-voice')
+def prepareVoice = tasks.register('prepareVoiceModels', Exec) {
+    inputs.file('prepare-voice-models.sh')
+    outputs.dir(voiceFiles)
+    commandLine 'sh', file('prepare-voice-models.sh'), voiceFiles.get().asFile
+}
+
 android {
     namespace 'app.opportunitydesk'
     compileSdk 35
@@ -10,12 +17,24 @@ android {
         applicationId 'app.opportunitydesk'
         minSdk 26
         targetSdk 35
-        versionCode 11
-        versionName '0.8.2'
+        versionCode 12
+        versionName '0.8.3'
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    sourceSets.main.assets.srcDir(voiceFiles.map { it.dir('assets') })
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so']
+    }
+}
+
+tasks.named('preBuild') { dependsOn(prepareVoice) }
+
+dependencies {
+    implementation files(voiceFiles.map { it.file('sherpa.aar') }).builtBy(prepareVoice)
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
 }

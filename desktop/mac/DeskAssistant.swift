@@ -191,10 +191,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let plan = NSButton(title: "Start my day", target: self, action: #selector(showToday))
         plan.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
         plan.imagePosition = .imageLeading
-        let attach = NSButton(title: "Attach plan", target: self, action: #selector(attachPlan))
-        attach.image = NSImage(systemSymbolName: "paperclip", accessibilityDescription: nil)
+        let week = NSButton(title: "Week schedule", target: self, action: #selector(showWeekSchedule))
+        week.image = NSImage(systemSymbolName: "calendar.badge.clock", accessibilityDescription: nil)
+        week.imagePosition = .imageLeading
+        let progress = NSButton(title: "Focus progress", target: self, action: #selector(showFocusProgress))
+        progress.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: nil)
+        progress.imagePosition = .imageLeading
+        let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
+        attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, attach] {
+        for item in [plan, week, progress, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -203,13 +209,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, status, listen, plan, attach])
+        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
         rail.setCustomSpacing(20, after: status)
         rail.setCustomSpacing(17, after: listen)
         rail.setCustomSpacing(4, after: plan)
+        rail.setCustomSpacing(4, after: week)
+        rail.setCustomSpacing(4, after: progress)
         rail.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(rail)
 
@@ -328,6 +336,22 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     @objc private func attachPlan() {
         stop("Microphone off")
+        let attached = settings.string(forKey: "sharedPlan")
+        let alert = NSAlert()
+        alert.messageText = "Connect phone"
+        let instructions = "On Android, open Desk settings → Connect phone / laptop. Export the handoff JSON to a location both devices can open, then select that file here."
+        alert.informativeText = attached.map { "Linked file: \(URL(fileURLWithPath: $0).lastPathComponent)\n\n" + instructions }
+            ?? instructions
+        alert.addButton(withTitle: attached == nil ? "Choose shared plan" : "Change shared plan")
+        if attached != nil { alert.addButton(withTitle: "Disconnect") }
+        alert.addButton(withTitle: "Cancel")
+        let choice = alert.runModal()
+        if attached != nil && choice == .alertSecondButtonReturn {
+            settings.removeObject(forKey: "sharedPlan")
+            setReply("Shared plan disconnected.")
+            return
+        }
+        guard choice == .alertFirstButtonReturn else { return }
         let panel = NSOpenPanel()
         panel.message = "Choose an Opportunity Desk handoff exported from Android."
         panel.allowedContentTypes = [.json]
@@ -346,28 +370,40 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         return try? DeskPlan.read(URL(fileURLWithPath: path))
     }
 
-    private func readSharedPlan(progress: Bool) {
+    private func readSharedPlan(progress: Bool, aloud: Bool = true) {
+        let deliver = aloud ? say : setReply
         guard let plan = sharedPlan() else {
-            say("Attach a readable Opportunity Desk handoff to use your shared plan.")
+            deliver("Choose Connect phone to link your shared plan and see your progress.")
             return
         }
         let now = Date()
         if progress {
             let today = plan.progress(now: now, calendar: .current, weekly: false)
             let week = plan.progress(now: now, calendar: .current, weekly: true)
-            say(today + "\n" + week)
+            deliver(today + "\n" + week)
         } else {
-            say(plan.nextAction(now: now, calendar: .current) ?? "Your shared plan has no upcoming prep blocks, dates, or weekly actions.")
+            deliver(plan.nextAction(now: now, calendar: .current) ?? "Your shared plan has no upcoming prep blocks, dates, or weekly actions.")
         }
     }
 
     @objc private func showToday() {
         guard !requestingPermission else { return }
         stop("Microphone off")
-        showSchedule(week: false, morning: true)
+        showSchedule(week: false, morning: true, listEvents: true)
     }
 
-    private func showSchedule(week: Bool, morning: Bool = false) {
+    @objc private func showWeekSchedule() {
+        guard !requestingPermission else { return }
+        stop("Microphone off")
+        showSchedule(week: true, listEvents: true)
+    }
+
+    @objc private func showFocusProgress() {
+        stop("Microphone off")
+        readSharedPlan(progress: true, aloud: false)
+    }
+
+    private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
         requestingPermission = true
@@ -385,13 +421,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             calendarRequest = nil
             requestingPermission = false
             let message: String
-            if allowed { message = scheduleSummary(week: week) }
+            if allowed { message = scheduleSummary(week: week, listEvents: listEvents) }
             else {
                 let plan = sharedPlan()?.nextAction(now: Date(), calendar: .current)
                 message = "Allow Desk Assistant to access Calendars in System Settings." + (plan.map { "\n" + $0 } ?? "")
             }
             var brief = message
             if morning {
+                if let name = settings.string(forKey: "preferredName"), !name.isEmpty { brief = "Hi, \(name).\n\n" + brief }
                 if let plan = sharedPlan() { brief += "\n" + plan.progress(now: Date(), calendar: .current, weekly: true) }
                 brief += "\nSay “Start focus” to prepare a session."
             }
@@ -401,7 +438,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func scheduleSummary(week: Bool) -> String {
+    private func scheduleSummary(week: Bool, listEvents: Bool = false) -> String {
         let now = Date()
         let calendar = Calendar.current
         let plan = sharedPlan()
@@ -444,6 +481,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }.count ?? 0
         if overlaps > 0 { summary += "\n\(overlaps) tracked focus blocks overlap Calendar. Review replacement times on Android." }
         if let action = plan?.nextAction(now: now, calendar: calendar) { summary += "\n" + action }
+        if listEvents && !upcoming.isEmpty {
+            let rows = upcoming.prefix(100).map { event in
+                let day = DateFormatter.localizedString(from: event.startDate, dateStyle: .medium, timeStyle: .none)
+                let time = event.isAllDay ? "All day" : DateFormatter.localizedString(from: event.startDate, dateStyle: .none, timeStyle: .short)
+                let title = (event.title ?? "").isEmpty ? "Calendar event" : (event.title ?? "")
+                return "\(day) · \(time) · \(title)"
+            }
+            summary += "\n\n" + rows.joined(separator: "\n")
+            if upcoming.count > rows.count { summary += "\nOpen Calendar to see the remaining events." }
+        }
         return summary
     }
 
@@ -457,6 +504,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         language.addItems(withTitles: ["English (India)", "English (US)", "English (UK)"])
         language.selectItem(at: locales.firstIndex(of: settings.string(forKey: "speechLanguage") ?? "en-IN") ?? 0)
         let terms = NSTextField(string: settings.string(forKey: "speechVocabulary") ?? "")
+        let name = NSTextField(string: settings.string(forKey: "preferredName") ?? "")
+        name.placeholderString = "What should I call you?"
+        name.setAccessibilityLabel("Preferred name")
         terms.placeholderString = "Names or phrases, separated by commas"
         let shortcuts = NSTextField(string: settings.string(forKey: "approvedShortcuts") ?? "")
         shortcuts.placeholderString = "Allowed Mac shortcuts, separated by commas"
@@ -464,8 +514,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         apple.state = settings.bool(forKey: "appleSpeechAllowed") ? .on : .off
         let vocal = NSButton(checkboxWithTitle: "Allow the Hey, bro Vocal Shortcut to start listening", target: nil, action: nil)
         vocal.state = settings.bool(forKey: "vocalShortcutAllowed") ? .on : .off
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 385, height: 176))
-        let stack = NSStackView(views: [NSTextField(labelWithString: "Speech language"), language, terms, shortcuts, apple, vocal])
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 385, height: 208))
+        let stack = NSStackView(views: [name, NSTextField(labelWithString: "Speech language"), language, terms, shortcuts, apple, vocal])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 7
@@ -474,7 +524,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: box.leadingAnchor), stack.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             stack.topAnchor.constraint(equalTo: box.topAnchor), terms.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            shortcuts.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            shortcuts.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            name.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         alert.accessoryView = box
         alert.addButton(withTitle: "Test my voice")
@@ -485,6 +536,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let choice = alert.runModal()
         guard choice != .alertThirdButtonReturn else { return }
         settings.set(locales[max(0, language.indexOfSelectedItem)], forKey: "speechLanguage")
+        settings.set(String(name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)), forKey: "preferredName")
         settings.set(String(terms.stringValue.prefix(400)), forKey: "speechVocabulary")
         settings.set(String(shortcuts.stringValue.prefix(800)), forKey: "approvedShortcuts")
         settings.set(apple.state == .on, forKey: "appleSpeechAllowed")

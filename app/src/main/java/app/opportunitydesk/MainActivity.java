@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private static final java.util.concurrent.atomic.AtomicBoolean PUBLISHING_PLAN = new java.util.concurrent.atomic.AtomicBoolean();
     private final VoiceOutput voice = new VoiceOutput(this);
     private final VoiceInput microphone = new VoiceInput(this);
+    private final OwnerVoice ownerVoice = new OwnerVoice(this);
+    private AlertDialog enrollmentDialog;
     private java.util.function.Consumer<Boolean> microphonePermission;
     private java.util.function.Consumer<String> phoneSpeechResult;
     private boolean phoneSpeechTest;
@@ -124,12 +126,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         microphone.cancel();
+        ownerVoice.close();
         voice.close();
         super.onDestroy();
     }
 
     @Override protected void onStop() {
         if (interruptSpeech != null) interruptSpeech.run();
+        if (enrollmentDialog != null) enrollmentDialog.dismiss();
+        ownerVoice.cancel();
         voice.stop();
         if (watchingCalendar) {
             getContentResolver().unregisterContentObserver(calendarObserver);
@@ -332,9 +337,9 @@ public final class MainActivity extends Activity {
 
     private void showDeskSettings() {
         boolean alerts = getPreferences(MODE_PRIVATE).getBoolean("focusAlerts", false);
-        String[] options = {"Voice setup", "Assistant preferences", "Remote laptop",
+        String[] options = {"Voice setup", "Assistant preferences", "Connect phone / laptop", "Remote laptop",
             alerts ? "Turn off calendar conflict alerts" : "Enable calendar conflict alerts"};
-        Runnable[] actions = {this::showVoiceSetup, this::showPreferences, this::showRemoteLaptop, () -> setCalendarAlerts(!alerts)};
+        Runnable[] actions = {this::showVoiceSetup, this::showPreferences, this::showHandoff, this::showRemoteLaptop, () -> setCalendarAlerts(!alerts)};
         new AlertDialog.Builder(this).setTitle(R.string.desk_settings).setItems(options, (dialog, which) -> actions[which].run())
             .setNegativeButton("Close", null).show();
     }
@@ -1730,7 +1735,10 @@ public final class MainActivity extends Activity {
 
     private String morningBrief(ZonedDateTime now) {
         var week = Progress.period(now.toLocalDate(), now.getZone(), true);
-        var detail = new StringBuilder(deadlineReply(now).answer()).append("\nThis week, ").append(progressSummary(week));
+        String name = getPreferences(MODE_PRIVATE).getString("preferredName", "");
+        var detail = new StringBuilder();
+        if (!name.isEmpty()) detail.append("Hi, ").append(name).append(".\n");
+        detail.append(deadlineReply(now).answer()).append("\nThis week, ").append(progressSummary(week));
         if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
             var entries = calendarBusy(now);
             if (entries != null) {
@@ -2027,12 +2035,12 @@ public final class MainActivity extends Activity {
 
     private void showHandoff() {
         LinearLayout content = dialogBody();
-        addText(content, "Save a handoff in a folder both devices can open. Attach it in Desk Assistant on Mac, or edit it in the desktop companion.", 16, INK, false);
+        addText(content, "Export to a folder both devices can open. On Mac, choose Connect phone and select the same file.", 16, INK, false);
         addText(content, "Handoffs carry opportunities, goals, tracked focus blocks, targets, and session history. Imports merge newer edits by item.", 15, MUTED, false);
         var mood = new android.widget.CheckBox(this);
         mood.setText(R.string.include_mood);
         content.addView(mood);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Phone / laptop handoff")
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect phone / laptop")
             .setView(scroll(content)).setNegativeButton("Close", null).create();
         addButton(content, "Export handoff file", true, () -> {
             handoffMood = mood.isChecked();
@@ -2047,6 +2055,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
         });
         String linked = getPreferences(MODE_PRIVATE).getString("linkedPlan", "");
+        addText(content, linked.isEmpty() ? "No shared plan linked on this phone." : "Shared plan linked on this phone.", 15, ACCENT, true);
         if (!linked.isEmpty()) addButton(content, "Refresh linked plan", true, () -> {
             dialog.dismiss();
             importPlan(Uri.parse(linked), mood.isChecked());
@@ -2293,6 +2302,8 @@ public final class MainActivity extends Activity {
     private void showVoiceSetup() {
         var form = dialogBody();
         var prefs = getPreferences(MODE_PRIVATE);
+        var name = field(form, "What should I call you?", prefs.getString("preferredName", ""));
+        name.setSingleLine(true);
         String[] languages = {"Phone default", "English (India)", "English (US)", "English (UK)"};
         String[] tags = {"", "en-IN", "en-US", "en-GB"};
         var language = select(form, "Speech language", languages, index(tags, prefs.getString("speechLanguage", "")));
@@ -2301,14 +2312,19 @@ public final class MainActivity extends Activity {
         auto.setText(R.string.voice_auto_start);
         auto.setChecked(prefs.getBoolean("speechAutoStart", false));
         form.addView(auto);
-        addText(form, "Try a sample phrase to see what the recognizer hears. You can tune the language and words here. Audio samples and voiceprints aren’t saved.", 15, MUTED, false);
+        addText(form, ownerVoice.enrolled() ? "Owner voice is enrolled. Voice commands use local English recognition."
+            : "You can enroll your voice or test how Android hears a phrase.", 15, MUTED, false);
         var dialog = formDialog("Voice setup", form);
         java.util.function.BooleanSupplier save = () -> {
+            if (value(name).length() > 60) {
+                name.setError("Use up to 60 characters.");
+                return false;
+            }
             if (value(words).length() > 400) {
                 words.setError("Use up to 400 characters.");
                 return false;
             }
-            prefs.edit().putString("speechLanguage", tags[language.getSelectedItemPosition()])
+            prefs.edit().putString("preferredName", value(name)).putString("speechLanguage", tags[language.getSelectedItemPosition()])
                 .putString("speechVocabulary", value(words)).putBoolean("speechAutoStart", auto.isChecked()).apply();
             return true;
         };
@@ -2318,6 +2334,75 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             showAssistant("", false, true);
         });
+        addButton(form, ownerVoice.enrolled() ? "Re-enroll my voice" : "Enroll my voice", false, () -> {
+            if (!save.getAsBoolean()) return;
+            dialog.dismiss();
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                showVoiceEnrollment();
+            } else {
+                microphonePermission = granted -> {
+                    if (granted) showVoiceEnrollment();
+                    else Toast.makeText(this, "Allow microphone access to enroll your voice.", Toast.LENGTH_LONG).show();
+                };
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3);
+            }
+        });
+        if (ownerVoice.enrolled()) addButton(form, "Remove voice profile", false, () -> confirmDelete("voice profile", () -> {
+            prefs.edit().remove(OwnerVoice.PROFILE).apply();
+            dialog.dismiss();
+            showVoiceSetup();
+        }));
+    }
+
+    private void showVoiceEnrollment() {
+        var content = dialogBody();
+        addText(content, "Record three sentences in your normal voice. Your voice profile stays on this phone. Voice matching can make mistakes or accept a recording.", 16, INK, false);
+        String[] phrases = {"Help me plan my week and make time for my project.",
+            "Remind me to finish my portfolio before Friday evening.",
+            "Show me my schedule and suggest a good time to focus."};
+        var prompt = addText(content, phrases[0], 16, ACCENT, true);
+        var status = addText(content, getString(R.string.voice_sample_count, 1, phrases.length), 15, MUTED, false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        var record = button("Record sample", true, () -> {});
+        addAction(content, record);
+        var samples = new ArrayList<float[]>();
+        var dialog = new AlertDialog.Builder(this).setTitle("Enroll my voice").setView(scroll(content))
+            .setNegativeButton("Cancel", null).create();
+        enrollmentDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            enrollmentDialog = null;
+            ownerVoice.cancel();
+        });
+        record.setOnClickListener(view -> {
+            record.setEnabled(false);
+            status.setText(R.string.voice_sample_recording);
+            ownerVoice.enrollSample(sample -> {
+                record.setEnabled(true);
+                if (!ownerVoice.consistent(samples, sample)) {
+                    status.setText(R.string.voice_sample_mismatch);
+                    return;
+                }
+                samples.add(sample);
+                if (samples.size() < phrases.length) {
+                    prompt.setText(phrases[samples.size()]);
+                    status.setText(getString(R.string.voice_sample_count, samples.size() + 1, phrases.length));
+                    return;
+                }
+                try {
+                    ownerVoice.save(samples);
+                    dialog.dismiss();
+                    Toast.makeText(this, "Owner voice enrolled.", Toast.LENGTH_SHORT).show();
+                    showVoiceSetup();
+                } catch (JSONException error) {
+                    samples.remove(samples.size() - 1);
+                    status.setText(R.string.voice_profile_save_failed);
+                }
+            }, error -> {
+                record.setEnabled(true);
+                status.setText(error);
+            });
+        });
+        dialog.show();
     }
 
     private void showAssistant(String prompt, boolean answerNow) {
@@ -2371,7 +2456,7 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         interruptSpeech = () -> {
-            if (speech.handsFree || microphone.isListening()) speech.stopHandsFree("Listening paused. Tap Speak to try again.");
+            if (speech.handsFree || microphone.isListening() || ownerVoice.busy()) speech.stopHandsFree("Listening paused. Tap Speak to try again.");
         };
         dialog.setOnDismissListener(d -> {
             speech.stopHandsFree("");
@@ -2425,6 +2510,7 @@ public final class MainActivity extends Activity {
         void reset(String message) {
             status.removeCallbacks(listenAgain);
             microphone.cancel();
+            ownerVoice.cancel();
             voice.stop();
             speak.setEnabled(true);
             speak.setText(R.string.speak);
@@ -2456,6 +2542,14 @@ public final class MainActivity extends Activity {
         void listen() {
             if (researching) return;
             status.removeCallbacks(listenAgain);
+            if (ownerVoice.enrolled() && !microphoneTest) {
+                if (ownerVoice.busy()) {
+                    ownerVoice.finish();
+                    speak.setEnabled(false);
+                    status("Checking your voice…");
+                } else requestMicrophone(true);
+                return;
+            }
             if (microphone.isListening()) {
                 status("Recognizing your question…");
                 speak.setEnabled(false);
@@ -2476,7 +2570,12 @@ public final class MainActivity extends Activity {
             if (!dialog.isShowing()) return;
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 speak.setText(R.string.finish_speaking);
-                microphone.start(local, this);
+                if (ownerVoice.enrolled() && !microphoneTest) {
+                    voice.stop();
+                    fallback.setVisibility(View.GONE);
+                    status("Listening on this phone… speak now.");
+                    ownerVoice.recognize(this::result, this::failed);
+                } else microphone.start(local, this);
             } else if (getPreferences(MODE_PRIVATE).getBoolean("micPermissionAsked", false)
                 && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
                 failed("Microphone access is off. Allow it in Android Settings → Apps → Opportunity Desk → Permissions, or use the phone speech screen.");
@@ -2493,6 +2592,10 @@ public final class MainActivity extends Activity {
         }
 
         void openPhoneSpeech() {
+            if (ownerVoice.enrolled() && !microphoneTest) {
+                failed("Use Speak for owner voice, or type a command.");
+                return;
+            }
             if (handsFree) stopHandsFree("Hands-free requires an in-app speech recognizer. You can speak one question at a time.");
             Intent intent = microphone.request(false)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.assistant_hint));
@@ -2534,7 +2637,7 @@ public final class MainActivity extends Activity {
         @Override public void failed(String message) {
             if (!dialog.isShowing()) return;
             stopHandsFree(message);
-            fallback.setVisibility(View.VISIBLE);
+            fallback.setVisibility(ownerVoice.enrolled() && !microphoneTest ? View.GONE : View.VISIBLE);
             if (microphone.hasLocalRecognizer() && microphone.hasSystemRecognizer()
                 && message.startsWith("English speech")) useSystem = true;
         }
