@@ -64,6 +64,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let status = NSTextField(wrappingLabelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
     private let reply = NSTextView()
+    private var availableUpdate: AppUpdate?
+    private var checkingUpdate = false
+    private var nextUpdateCheck: TimeInterval = 0
+    private let updateTitle = NSTextField(labelWithString: "")
+    private let updateBanner = NSView()
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
     private let railInk = NSColor(srgbRed: 0.13, green: 0.10, blue: 0.21, alpha: 1)
     private let railTint = NSColor(srgbRed: 0.92, green: 0.87, blue: 1, alpha: 1)
@@ -72,11 +77,41 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         speaker.delegate = self
         buildWindow()
         showWindow()
+        checkForUpdate()
         flushFocusLogs()
         if !settings.bool(forKey: "voiceSetupSeen") {
             settings.set(true, forKey: "voiceSetupSeen")
             showSetup()
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        checkForUpdate()
+    }
+
+    private func checkForUpdate() {
+        guard !checkingUpdate, ProcessInfo.processInfo.systemUptime >= nextUpdateCheck,
+              let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return }
+        checkingUpdate = true
+        Task {
+            defer { checkingUpdate = false }
+            do {
+                presentUpdate(try await AppUpdate.check(installed: installed))
+                nextUpdateCheck = ProcessInfo.processInfo.systemUptime + 60 * 60
+            } catch {
+                nextUpdateCheck = ProcessInfo.processInfo.systemUptime + 5 * 60
+            }
+        }
+    }
+
+    private func presentUpdate(_ update: AppUpdate?) {
+        availableUpdate = update
+        updateTitle.stringValue = update.map { "Update available · \($0.version)" } ?? ""
+        updateBanner.isHidden = update == nil
+    }
+
+    @objc private func downloadUpdate() {
+        if let update = availableUpdate { NSWorkspace.shared.open(update.downloadURL) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -219,7 +254,18 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let top = NSStackView(views: [responseTitle, NSView(), setup, help])
         top.alignment = .centerY
         top.spacing = 8
-        let workspace = NSStackView(views: [top, heard, responseArea])
+        updateTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        let download = NSButton(title: "Download update", target: self, action: #selector(downloadUpdate))
+        let updateRow = NSStackView(views: [updateTitle, NSView(), download])
+        updateRow.alignment = .centerY
+        updateRow.spacing = 8
+        updateRow.translatesAutoresizingMaskIntoConstraints = false
+        updateBanner.addSubview(updateRow)
+        updateBanner.wantsLayer = true
+        updateBanner.layer?.cornerRadius = 11
+        updateBanner.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+        updateBanner.isHidden = availableUpdate == nil
+        let workspace = NSStackView(views: [top, updateBanner, heard, responseArea])
         workspace.orientation = .vertical
         workspace.alignment = .leading
         workspace.spacing = 15
@@ -240,6 +286,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             workspace.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
             workspace.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
             top.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            updateBanner.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            updateRow.topAnchor.constraint(equalTo: updateBanner.topAnchor, constant: 8),
+            updateRow.bottomAnchor.constraint(equalTo: updateBanner.bottomAnchor, constant: -8),
+            updateRow.leadingAnchor.constraint(equalTo: updateBanner.leadingAnchor, constant: 12),
+            updateRow.trailingAnchor.constraint(equalTo: updateBanner.trailingAnchor, constant: -12),
             heard.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             responseArea.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             responseArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 180)
@@ -997,6 +1048,20 @@ enum DeskAssistantApp {
     @MainActor static func main() {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--self-test") {
+            let updateJSON = """
+                {"tag_name":"v0.10.0","draft":false,"prerelease":false,"assets":[
+                {"name":"Opportunity-Desk-Mac.zip","state":"uploaded",
+                "browser_download_url":"https://github.com/jaitak2121-spec/opportunity-desk/releases/download/v0.10.0/Opportunity-Desk-Mac.zip"}]}
+                """
+            func update(_ json: String, installed: String = "0.9.0") -> AppUpdate? {
+                try! AppUpdate.parse(Data(json.utf8), installed: installed)
+            }
+            precondition(update(updateJSON)?.version == "0.10.0")
+            precondition(update(updateJSON, installed: "0.10.0") == nil)
+            precondition(update(updateJSON, installed: "0.11.0") == nil)
+            precondition(update(updateJSON.replacingOccurrences(of: "prerelease\":false", with: "prerelease\":true")) == nil)
+            precondition(update(updateJSON.replacingOccurrences(of: "github.com", with: "example.com")) == nil)
+            precondition(update(updateJSON.replacingOccurrences(of: "Opportunity-Desk-Mac.zip", with: "other.zip")) == nil)
             precondition(DeskCommand.parse("Hey, bro, open Safari") == .openApp("safari"))
             precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
             precondition(DeskCommand.parse("Plan my week") == .week)

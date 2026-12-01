@@ -10,6 +10,7 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
+- Starting with 0.8.2, Android and Mac check GitHub when opened or brought back to the foreground. A newer release shows an **Update available** banner on Android Today or in the Mac assistant. **Download update** opens the APK or ZIP in your browser so you can install it.
 - On Android, **Today** brings together the assistant, focus targets, and planning. Tap either focus card for your target history. **Desk settings** in the top right opens voice setup, assistant preferences, remote laptop, and calendar alerts.
 - Say **“Start my day”** or tap it on Today for your next busy calendar block, nearest deadline, focus progress, and a suggested prep session. Say **“Start focus”** or **“Start hackathon mode”**, then **“Confirm focus”** to start a timer.
 - Enable **Calendar conflict alerts** in Desk settings to get Android notifications for upcoming tracked blocks that collide with calendar events. Android controls when background checks run. **Review replacement times** proposes up to two available slots, with an option to shorten the session before saving. Existing Calendar events are edited in your calendar app.

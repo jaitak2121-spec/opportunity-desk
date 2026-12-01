@@ -61,6 +61,9 @@ public final class MainActivity extends Activity {
     private final List<JSONObject> targets = new ArrayList<>();
     private final List<JSONObject> focus = new ArrayList<>();
     private LinearLayout page;
+    private AppUpdate availableUpdate;
+    private boolean checkingUpdate;
+    private long nextUpdateCheck;
     private ScrollView pageScroll;
     private int renderedTab = -1;
     private int tab;
@@ -139,6 +142,31 @@ public final class MainActivity extends Activity {
         super.onResume();
         watchCalendar();
         if (tab == 0) render();
+        checkForUpdate();
+    }
+
+    private void checkForUpdate() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (checkingUpdate || now < nextUpdateCheck) return;
+        checkingUpdate = true;
+        nextUpdateCheck = now + 5 * 60_000L;
+        new Thread(() -> {
+            try {
+                String installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                var update = AppUpdate.check(installed);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    nextUpdateCheck = android.os.SystemClock.elapsedRealtime() + 60 * 60_000L;
+                    if (java.util.Objects.equals(availableUpdate, update)) return;
+                    availableUpdate = update;
+                    if (tab == 0) render();
+                });
+            } catch (java.io.IOException | JSONException | PackageManager.NameNotFoundException ignored) {
+                // Checking is optional. A connectivity failure doesn't interrupt the planner.
+            } finally {
+                runOnUiThread(() -> checkingUpdate = false);
+            }
+        }, "desk-update-check").start();
     }
 
     private void watchCalendar() {
@@ -314,6 +342,13 @@ public final class MainActivity extends Activity {
     private void showToday() {
         var now = ZonedDateTime.now();
         heading("Today", now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")));
+        var update = availableUpdate;
+        if (update != null) {
+            var banner = card(page, TINT);
+            addText(banner, getString(R.string.update_available, update.version()), 18, INK, true);
+            addButton(banner, getString(R.string.download_update), true,
+                () -> launch(new Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl()))));
+        }
         addAssistantPanel();
         showActiveSession();
         var conflicts = calendarConflicts(now);
