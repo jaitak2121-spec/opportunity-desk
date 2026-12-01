@@ -2667,15 +2667,16 @@ public final class MainActivity extends Activity {
         void handle(String words, boolean spoken) {
             if (researching) return;
             String prompt = AssistantCommand.withoutGreeting(words);
+            String casual = CasualHindi.command(prompt);
             reset(spoken ? "Question recognized." : "");
             if (prompt.isEmpty()) {
                 respond("What would you like me to do?", spoken, null);
                 return;
             }
-            if (prompt.trim().toLowerCase(java.util.Locale.ROOT).replaceFirst("[.!?]+$", "")
+            if (casual.equals("stop listening") || prompt.trim().toLowerCase(java.util.Locale.ROOT).replaceFirst("[.!?]+$", "")
                 .matches("stop hands[ -]free|stop listening|end voice session")) {
                 stopHandsFree("Hands-free stopped.");
-                respond("I’ve stopped listening.", spoken, null);
+                respond(casual.isEmpty() ? "I’ve stopped listening." : "ठीक है, माइक बंद कर दिया।", spoken, null);
                 return;
             }
             if (prompt.length() > 6000) {
@@ -2684,23 +2685,43 @@ public final class MainActivity extends Activity {
             }
             String tasks = WorkList.draft(prompt);
             if (!tasks.isEmpty() || WorkList.show(prompt)) {
-                boolean hindi = WorkList.hindi(prompt);
-                String response = tasks.isEmpty() ? (hindi ? "यह रही आपकी काम की सूची।" : "Your work list is ready to open.")
-                    : (hindi ? "मैंने काम अलग कर दिए हैं। देख कर सूची में जोड़ें।" : "Review the tasks before adding them to your work list.");
+                pendingFocusStart = null;
+                boolean hindi = WorkList.hindi(prompt) || prompt.toLowerCase(java.util.Locale.ROOT)
+                    .matches("(?s).*(?:aaj mujhe|mere kaam|meri list|list (?:mein|me) daal do).*");
+                String response = tasks.isEmpty() ? (hindi ? "ये रही आपकी काम की लिस्ट।" : "Your work list is ready to open.")
+                    : (hindi ? "काम अलग कर दिए हैं। एक बार देख लो, फिर लिस्ट में सेव कर दो।" : "Review the tasks before adding them to your work list.");
                 turn(new AssistantReply(response, tasks.isEmpty() ? "Open work list" : "Review tasks",
                     () -> showWorkList(tasks, hindi)), spoken);
                 return;
             }
-            if (AssistantCommand.normalized(prompt).matches("confirm focus|start that focus session")) {
+            if (casual.equals("confirm focus") || AssistantCommand.normalized(prompt).matches("confirm focus|start that focus session")) {
                 Runnable action = pendingFocusStart;
                 pendingFocusStart = null;
                 if (action != null && android.os.SystemClock.elapsedRealtime() < focusStartUntil) {
                     dialog.dismiss();
                     action.run();
-                } else turn(new AssistantReply("Say start focus to prepare a session first.", null, null), spoken);
+                } else turn(new AssistantReply(casual.isEmpty() ? "Say start focus to prepare a session first."
+                    : "पहले बोलो, फोकस शुरू करो।", null, null), spoken);
                 return;
             }
             pendingFocusStart = null;
+            if (!casual.isEmpty()) {
+                var now = ZonedDateTime.now();
+                AssistantReply reply = switch (casual) {
+                    case "plan my day" -> dailyReply(now, true);
+                    case "plan my week" -> weeklyReply(now, true);
+                    default -> suggestPrep(AssistantCommand.parse(casual), false, true);
+                };
+                if (casual.equals("plan my day") || casual.equals("plan my week")) {
+                    lastFocus = firstFocus(casual.equals("plan my week"));
+                }
+                if (casual.equals("start focus") && "Start prep session".equals(reply.actionLabel())) {
+                    pendingFocusStart = reply.action();
+                    focusStartUntil = android.os.SystemClock.elapsedRealtime() + 60_000;
+                }
+                turn(reply, spoken);
+                return;
+            }
             var resume = AssistantCommand.resumeNote(prompt);
             String project = AssistantCommand.resumeProject(prompt);
             if (resume != null) {
@@ -3340,6 +3361,10 @@ public final class MainActivity extends Activity {
     }
 
     private AssistantReply suggestPrep(AssistantCommand command, boolean hackathon) {
+        return suggestPrep(command, hackathon, false);
+    }
+
+    private AssistantReply suggestPrep(AssistantCommand command, boolean hackathon, boolean hindi) {
         int time = command.minutes() > 0 ? command.minutes() : freeMinutes;
         int energy = command.energy() > 0 ? command.energy() : energyToday();
         JSONObject opportunity = hackathon ? activeOpportunities().stream()
@@ -3350,11 +3375,16 @@ public final class MainActivity extends Activity {
             "Open opportunities", () -> { tab = 1; render(); });
         boolean goal = opportunity == null;
         JSONObject item = goal ? goals.stream().filter(row -> !row.optBoolean("done")).findFirst().orElse(null) : opportunity;
-        if (item == null) return new AssistantReply("Save an opportunity or choose a weekly goal action, and I’ll suggest a prep session.",
+        if (item == null) return new AssistantReply(hindi ? "पहले कोई गोल या अवसर सेव कर लो, फिर उसके लिए फोकस सेशन शुरू कर सकते हैं।"
+            : "Save an opportunity or choose a weekly goal action, and I’ll suggest a prep session.",
             "Save an opportunity", () -> opportunityForm(null, "", ""));
         Planner.Step full = goal ? goalStep(item) : nextStep(item);
         Planner.Step fit = Planner.fit(full, time, energy);
-        return new AssistantReply("Spend " + fit.minutes() + " minutes on " + item.optString("title") + ". " + fit.label() + ".",
+        String title = item.optString("title");
+        String answer = hindi ? title + " के लिए " + fit.minutes() + " मिनट रख लेते हैं। " + fit.label()
+            + "। शुरू करने के लिए बोलो, हाँ, फोकस शुरू करो।"
+            : "Spend " + fit.minutes() + " minutes on " + title + ". " + fit.label() + ".";
+        return new AssistantReply(answer,
             "Start prep session", () -> startSession(item, full, fit, goal));
     }
 
@@ -3377,38 +3407,55 @@ public final class MainActivity extends Activity {
     }
 
     private AssistantReply dailyReply(ZonedDateTime now) {
+        return dailyReply(now, false);
+    }
+
+    private AssistantReply dailyReply(ZonedDateTime now, boolean hindi) {
         var requests = dailyRequests(now);
-        if (requests.isEmpty()) return new AssistantReply("Choose a weekly goal action or commit to an opportunity to get a daily plan.",
+        if (requests.isEmpty()) return new AssistantReply(hindi ? "आज का प्लान बनाने के लिए कोई गोल चुन लो या कोई अवसर सेव करो।"
+            : "Choose a weekly goal action or commit to an opportunity to get a daily plan.",
             "Open today’s plan", this::showDailyPlan);
         var busy = readCalendar(now);
         String answer;
         if (busy == null) {
-            answer = "Your first priority is " + requests.get(0).title() + ". Open today’s plan to check your calendar.";
+            answer = hindi ? "पहले " + requests.get(0).title() + " पर काम करो। समय देखने के लिए आज का प्लान खोलो।"
+                : "Your first priority is " + requests.get(0).title() + ". Open today’s plan to check your calendar.";
         } else {
             var first = Planner.today(now, requests, busy, planningHours()).stream()
                 .filter(block -> block.start() != null).min(Comparator.comparing(Planner.Block::start)).orElse(null);
-            answer = first == null ? "No focus block fits today within your available hours and cutoffs."
+            if (hindi) answer = first == null ? "आज कोई फोकस स्लॉट खाली नहीं मिला।"
+                : first.start().format(DateTimeFormatter.ofPattern("h:mm a")) + " पर " + first.request().title()
+                    + " के लिए " + first.request().step().minutes() + " मिनट मिल रहे हैं। " + first.request().step().label() + "।";
+            else answer = first == null ? "No focus block fits today within your available hours and cutoffs."
                 : "Start with " + first.request().title() + ". " + first.request().step().label()
                     + " for " + first.request().step().minutes() + " minutes at "
                     + first.start().format(DateTimeFormatter.ofPattern("h:mm a")) + ".";
         }
-        return new AssistantReply(answer + " " + deadlineReply(now).answer(), "Open today’s plan", this::showDailyPlan);
+        return new AssistantReply(hindi ? answer : answer + " " + deadlineReply(now).answer(), "Open today’s plan", this::showDailyPlan);
     }
 
     private AssistantReply weeklyReply(ZonedDateTime now) {
+        return weeklyReply(now, false);
+    }
+
+    private AssistantReply weeklyReply(ZonedDateTime now, boolean hindi) {
         var requests = weeklyRequests(now, selectedWeeklyGoal());
         String answer;
         if (requests.isEmpty()) {
-            answer = "Choose a weekly goal action or commit to an opportunity to get a weekly plan.";
+            answer = hindi ? "हफ्ते का प्लान बनाने के लिए पहले कोई गोल चुन लो या अवसर सेव करो।"
+                : "Choose a weekly goal action or commit to an opportunity to get a weekly plan.";
         } else {
             int minutes = requests.stream().mapToInt(request -> request.step().minutes()).sum();
-            answer = "I found " + minutes + " minutes of prep across " + requests.size() + " actions this week.";
+            answer = hindi ? "इस हफ्ते " + requests.size() + " काम हैं। तैयारी में करीब " + minutes + " मिनट लगेंगे।"
+                : "I found " + minutes + " minutes of prep across " + requests.size() + " actions this week.";
             var busy = readCalendar(now);
             if (busy != null) {
                 var first = Planner.week(now, requests, busy, planningHours()).stream().filter(block -> block.start() != null)
                     .min(Comparator.comparing(Planner.Block::start)).orElse(null);
-                answer += first == null ? " I didn’t find a block that fits around your calendar." :
-                    " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
+                if (hindi) answer += first == null ? " कैलेंडर में कोई स्लॉट नहीं मिला।"
+                    : " " + first.request().title() + " से शुरू करो। खाली समय है " + formatSlot(first.start()) + "।";
+                else answer += first == null ? " I didn’t find a block that fits around your calendar."
+                    : " Start with " + first.request().title() + " on " + formatSlot(first.start()) + ".";
             }
         }
         return new AssistantReply(answer, "Open weekly plan", this::showWeek);

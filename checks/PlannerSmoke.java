@@ -34,6 +34,12 @@ public final class PlannerSmoke {
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
         check(AssistantCommand.parse("Hey, bro, what should I do today?").kind() == AssistantCommand.Kind.TODAY, "daily plan request");
         check(AssistantCommand.goalText("Hey, bro, set a goal to publish my portfolio").equals("publish my portfolio"), "voice goal draft");
+        check(CasualHindi.command("Hey, bro, आज क्या करना है भाई?").equals("plan my day"), "casual Hindi day");
+        check(CasualHindi.command("अच्छा, week ka plan batao").equals("plan my week"), "casual Hinglish week");
+        check(CasualHindi.command("हाँ, फोकस शुरू करो।").equals("confirm focus") && CasualHindi.command("हाँ").isEmpty(),
+            "focus needs an explicit confirmation");
+        check(WorkList.draft("Aaj mujhe report bhejni hai aur bag pack karna hai, yeh list mein daal do.")
+            .equals("report bhejni hai\nbag pack karna hai"), "casual work list strips both request phrases");
         check(AssistantCommand.capture("I found a hackathon I might enter").detail().isEmpty(), "capture without a name");
         check(AssistantCommand.capture("Hey, bro, I found a scholarship: Future Fellows").type().equals("Scholarship"), "voice capture type");
         check(AssistantCommand.protectedDay("protect saturday", now.toLocalDate()).equals(now.toLocalDate().plusDays(5)), "protected day");

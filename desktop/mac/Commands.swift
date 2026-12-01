@@ -5,27 +5,56 @@ enum DeskCommand: Equatable {
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
 
-    static func showTasks(_ words: String) -> Bool {
-        let stripped = words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func withoutGreeting(_ words: String) -> String {
+        words.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+    }
+
+    static func casualHindi(_ words: String) -> Self? {
+        let phrase = withoutGreeting(words).lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
-        return ["show my tasks", "show my work list", "मेरे काम दिखाओ", "मेरी लिस्ट दिखाओ"].contains(stripped)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:अच्छा|यार|भाई|acha|achha|yaar|bhai)[, ]+|[, ]+(?:यार|भाई|yaar|bhai|bro)$"#,
+                                  with: "", options: .regularExpression)
+        switch phrase {
+        case "आज क्या करना है", "आज का प्लान बताओ", "आज का शेड्यूल बताओ", "आज का plan बताओ", "आज का schedule बताओ",
+             "aaj kya karna hai", "aaj ka plan batao", "aaj ka schedule batao": return .today
+        case "इस हफ्ते क्या करना है", "इस हफ़्ते क्या करना है", "हफ्ते का प्लान बताओ", "हफ़्ते का प्लान बताओ",
+             "is hafte kya karna hai", "hafte ka plan batao", "week ka plan batao": return .week
+        case "फोकस शुरू करो", "फोकस चालू करो", "focus शुरू करो", "focus shuru karo", "focus chalu karo", "focus start karo": return .focus(false)
+        case "हाँ फोकस शुरू करो", "हां फोकस शुरू करो", "हाँ, फोकस शुरू करो", "हां, फोकस शुरू करो",
+             "haan focus shuru karo", "haan, focus shuru karo": return .confirmFocus
+        case "सुनना बंद करो", "sunna band karo": return .stop
+        default: return nil
+        }
+    }
+
+    static func showTasks(_ words: String) -> Bool {
+        let stripped = withoutGreeting(words).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
+        return ["show my tasks", "show my work list", "मेरे काम दिखाओ", "मेरी लिस्ट दिखाओ", "मेरी लिस्ट खोलो",
+                "meri list dikhao", "meri list kholo", "mere kaam dikhao"].contains(stripped)
     }
 
     static func taskDraft(_ words: String) -> String {
-        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
-        let prefix = #"(?i)^(?:write down my tasks|add(?: to)? my work list|मेरे काम लिखो|मेरी लिस्ट में जोड़ो|आज मुझे)\s*[:;,।-]?\s+"#
-        guard let range = text.range(of: prefix, options: .regularExpression) else { return "" }
-        return text[range.upperBound...]
-            .replacingOccurrences(of: #"[\n,;।]+|\s+(?:और फिर|और|फिर|and then|then)\s+"#, with: "\n", options: .regularExpression)
+        var text = withoutGreeting(words)
+        let prefix = #"(?i)^(?:write down my tasks|add(?: to)? my work list|मेरे काम लिखो|मेरी लिस्ट में जोड़ो|(?:ये|यह) लिस्ट में डाल दो|(?:ye|yeh) list (?:mein|me) daal do|mere kaam likho|आज मुझे|aaj mujhe)(?:\s*[:;,।-]\s*|\s+)"#
+        let suffix = #"(?i)[,।]?\s+(?:(?:ये|यह|इसे) लिस्ट में डाल दो|(?:ye|yeh|ise) list (?:mein|me) daal do)[.!?।]*$"#
+        let ending = text.range(of: suffix, options: .regularExpression)
+        if let ending { text.removeSubrange(ending) }
+        if let range = text.range(of: prefix, options: .regularExpression) {
+            text.removeSubrange(range)
+        } else if ending == nil { return "" }
+        return text
+            .replacingOccurrences(of: #"(?i)[\n,;।]+|\s+(?:और फिर|और|फिर|aur phir|aur|phir|and then|then)\s+"#, with: "\n", options: .regularExpression)
             .split(separator: "\n").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
             }.filter { !$0.isEmpty }.prefix(30).joined(separator: "\n")
     }
 
     static func parse(_ input: String) -> Self {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+        if let hindi = casualHindi(input) { return hindi }
+        let text = withoutGreeting(input)
         let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
         func rest(_ prefix: String) -> String {

@@ -416,7 +416,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let existing = settings.string(forKey: "workList") ?? ""
         let alert = NSAlert()
         alert.messageText = draft.isEmpty ? "Work list" : "Review new tasks"
-        alert.informativeText = hindi ? "हर पंक्ति में एक काम लिखें।" : "One task per line."
+        alert.informativeText = hindi ? "एक लाइन में एक काम। एक बार देख लो, फिर सेव कर दो।" : "One task per line."
         let editor = NSTextView()
         editor.isRichText = false
         editor.font = .systemFont(ofSize: 15)
@@ -438,11 +438,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let next = draft.isEmpty || existing.isEmpty ? edited : existing + "\n" + edited
         guard next.count <= 20_000 else { setReply("Keep the work list under 20,000 characters."); return }
         settings.set(next, forKey: "workList")
-        let message = hindi ? "काम आपकी सूची में सहेज दिए हैं।" : "Work list saved."
+        let message = hindi ? "हो गया। काम आपकी लिस्ट में सेव हैं।" : "Work list saved."
         if hindi { say(message) } else { setReply(message) }
     }
 
-    private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false) {
+    private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false, hindi: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
         requestingPermission = true
@@ -460,10 +460,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             calendarRequest = nil
             requestingPermission = false
             let message: String
-            if allowed { message = scheduleSummary(week: week, listEvents: listEvents) }
+            if allowed { message = scheduleSummary(week: week, listEvents: listEvents, hindi: hindi) }
             else {
                 let plan = sharedPlan()?.nextAction(now: Date(), calendar: .current)
-                message = "Allow Desk Assistant to access Calendars in System Settings." + (plan.map { "\n" + $0 } ?? "")
+                let permission = hindi ? "शेड्यूल देखने के लिए System Settings में Calendar की अनुमति दे दो।"
+                    : "Allow Desk Assistant to access Calendars in System Settings."
+                message = permission + (plan.map { "\n" + $0 } ?? "")
             }
             var brief = message
             if morning {
@@ -477,7 +479,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func scheduleSummary(week: Bool, listEvents: Bool = false) -> String {
+    private func scheduleSummary(week: Bool, listEvents: Bool = false, hindi: Bool = false) -> String {
         let now = Date()
         let calendar = Calendar.current
         let plan = sharedPlan()
@@ -494,10 +496,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let count = upcoming.count
         let eventCount = count == 1 ? "one event" : "\(count) events"
         var summary = count == 0 ? "There are no events on Calendar \(period)." : "You have \(eventCount) \(period)."
+        if hindi {
+            let span = week ? "अगले सात दिनों में" : "आज बाकी दिन में"
+            summary = count == 0 ? "\(span) कैलेंडर में कुछ नहीं है।" : "\(span) कैलेंडर में \(count) इवेंट हैं।"
+        }
         if let next = upcoming.first(where: { !$0.isAllDay && $0.startDate >= now }) {
             let time = DateFormatter.localizedString(from: next.startDate, dateStyle: week ? .medium : .none, timeStyle: .short)
             let title = (next.title ?? "").isEmpty ? "Calendar event" : (next.title ?? "")
-            summary += " Next is \(title) at \(time)."
+            summary += hindi ? " अगला है \(title), \(time) पर।" : " Next is \(title) at \(time)."
         }
         if !week {
             var busy = upcoming.filter { $0.availability != .free && $0.endDate > $0.startDate }
@@ -505,9 +511,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             busy.append(contentsOf: plan?.openFocus.compactMap(\.interval) ?? [])
             if let start = DeskCommand.focusStart(now: now, day: day.start, busy: busy, calendar: calendar) {
                 let time = DateFormatter.localizedString(from: start, dateStyle: .none, timeStyle: .short)
-                summary += " You have 30 minutes for focus work starting at \(time)."
+                summary += hindi ? " \(time) से 30 मिनट खाली हैं। तब फोकस कर सकते हो।"
+                    : " You have 30 minutes for focus work starting at \(time)."
             } else {
-                summary += " I couldn’t find a 30-minute focus block before 9 PM today."
+                summary += hindi ? " आज रात 9 बजे से पहले 30 मिनट का स्लॉट नहीं मिला।"
+                    : " I couldn’t find a 30-minute focus block before 9 PM today."
             }
         }
         let overlaps = plan?.openFocus.filter { block in
@@ -518,7 +526,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                          && event.title == block.title + " · " + block.step)
             }
         }.count ?? 0
-        if overlaps > 0 { summary += "\n\(overlaps) tracked focus blocks overlap Calendar. Review replacement times on Android." }
+        if overlaps > 0 {
+            summary += hindi ? "\n\(overlaps) फोकस स्लॉट कैलेंडर के इवेंट से टकरा रहे हैं। Android पर दूसरा समय देख लो।"
+                : "\n\(overlaps) tracked focus blocks overlap Calendar. Review replacement times on Android."
+        }
         if let action = plan?.nextAction(now: now, calendar: calendar) { summary += "\n" + action }
         if listEvents && !upcoming.isEmpty {
             let rows = upcoming.prefix(100).map { event in
@@ -865,7 +876,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setHeard(words)
         let draft = DeskCommand.taskDraft(words)
         if !draft.isEmpty || DeskCommand.showTasks(words) {
-            let hindi = words.range(of: #"\p{Devanagari}"#, options: .regularExpression) != nil
+            let hindi = words.range(of: #"(?i)\p{Devanagari}|aaj mujhe|mere kaam|meri list|list (?:mein|me) daal do"#,
+                                    options: .regularExpression) != nil
             stop("Microphone off")
             showWorkList(draft: draft, hindi: hindi)
             return
@@ -874,7 +886,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
         if command != .openProject { projectLink = nil }
-        handle(command)
+        handle(command, hindi: DeskCommand.casualHindi(words) != nil)
     }
 
     private func setHeard(_ message: String) {
@@ -913,8 +925,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func prepareFocus(hackathon: Bool) {
-        guard focusSession == nil else { say("A focus session is already running. Say finish focus to log it."); return }
+    private func prepareFocus(hackathon: Bool, hindi: Bool = false) {
+        guard focusSession == nil else {
+            say(hindi ? "एक फोकस सेशन पहले से चल रहा है।" : "A focus session is already running. Say finish focus to log it.")
+            return
+        }
         let plan = sharedPlan()
         let now = Date()
         let upcoming = plan?.openFocus.filter { ($0.interval?.end ?? .distantPast) > now }
@@ -923,6 +938,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             (upcoming.flatMap { plan?.project(named: $0.title) } ?? plan?.project(named: ""))
         if hackathon, project == nil { say("Attach a plan with an active hackathon first."); return }
         pendingFocus = (project, Date().addingTimeInterval(75))
+        if hindi {
+            var message = project.map { "\($0.title)। \($0.step)। " } ?? ""
+            message += "25 मिनट का फोकस टाइमर तैयार है।"
+            if settings.string(forKey: "focusFolder") != nil { message += " आपका चुना हुआ प्रोजेक्ट फ़ोल्डर भी खुलेगा।" }
+            if let name = focusShortcut() { message += " \(name) चलाने से पहले Mac की पुष्टि चाहिए होगी।" }
+            if settings.string(forKey: "sharedPlan") == nil { message += " समय लॉग करने के लिए पहले शेयर किया हुआ प्लान जोड़ लो।" }
+            say(message + " शुरू करने के लिए बोलो, हाँ, फोकस शुरू करो।")
+            return
+        }
         var message = project.map { "\($0.title). \($0.step) A 25-minute focus timer is ready." }
             ?? "A 25-minute focus timer is ready."
         if settings.string(forKey: "focusFolder") != nil { message += " I’ll open your chosen project folder." }
@@ -936,22 +960,22 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         return DeskCommand.allowedShortcut(selected, configured: settings.string(forKey: "approvedShortcuts") ?? "")
     }
 
-    private func confirmFocus() {
+    private func confirmFocus(hindi: Bool = false) {
         guard let (project, until) = pendingFocus, until > Date(), focusSession == nil else {
             pendingFocus = nil
-            say("Ask me to start focus first.")
+            say(hindi ? "पहले बोलो, फोकस शुरू करो।" : "Ask me to start focus first.")
             return
         }
         pendingFocus = nil
         if let shortcut = focusShortcut() {
             guard !runningShortcut else { say("Wait for your current Shortcut to finish."); return }
             requireOwner("run your focus Shortcut and start a focus session") {
-                self.startFocus(project)
+                self.startFocus(project, hindi: hindi)
                 self.runShortcut(shortcut)
                 self.openFocusFolder()
             }
         } else {
-            startFocus(project)
+            startFocus(project, hindi: hindi)
             openFocusFolder()
         }
     }
@@ -964,13 +988,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func startFocus(_ project: DeskPlan.Project?) {
+    private func startFocus(_ project: DeskPlan.Project?, hindi: Bool = false) {
         let file = settings.string(forKey: "sharedPlan").map { URL(fileURLWithPath: $0) }
         focusSession = (UUID().uuidString, project?.title ?? "Focus session", project?.step ?? "Focus work", Date(), file)
         focusTimer = Timer.scheduledTimer(withTimeInterval: 25 * 60, repeats: false) { [weak self] _ in
             DispatchQueue.main.async { self?.finishFocus() }
         }
-        say("Focus started. \(project?.step ?? "I’ll let you know when the timer ends.")")
+        say(hindi ? "चलो, फोकस शुरू। \(project?.step ?? "टाइमर खत्म होगा तो बता दूँगा।")"
+            : "Focus started. \(project?.step ?? "I’ll let you know when the timer ends.")")
     }
 
     private func finishFocus(announce: Bool = true) {
@@ -1031,19 +1056,19 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         say("\(project.title). \(project.step)" + (projectLink == nil ? "" : " Say open project link to open its page."))
     }
 
-    private func handle(_ command: DeskCommand) {
+    private func handle(_ command: DeskCommand, hindi: Bool = false) {
         switch command {
-        case .stop: stop("Microphone off"); setReply("Listening stopped.")
+        case .stop: stop("Microphone off"); setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
         case .morning: showSchedule(week: false, morning: true)
-        case .today: showSchedule(week: false)
-        case .week: showSchedule(week: true)
+        case .today: showSchedule(week: false, hindi: hindi)
+        case .week: showSchedule(week: true, hindi: hindi)
         case .sharedPlan: readSharedPlan(progress: false)
         case .progress: readSharedPlan(progress: true)
-        case .focus(let hackathon): prepareFocus(hackathon: hackathon)
-        case .confirmFocus: confirmFocus()
+        case .focus(let hackathon): prepareFocus(hackathon: hackathon, hindi: hindi)
+        case .confirmFocus: confirmFocus(hindi: hindi)
         case .finishFocus: finishFocus()
         case .retryLog: flushFocusLogs(report: true)
         case .resume(let name): resumeProject(name)
@@ -1148,6 +1173,12 @@ enum DeskAssistantApp {
     @MainActor static func main() {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--self-test") {
+            precondition(DeskCommand.parse("Hey, bro, आज क्या करना है भाई?") == .today)
+            precondition(DeskCommand.casualHindi("अच्छा, week ka plan batao") == .week)
+            precondition(DeskCommand.casualHindi("हाँ, फोकस शुरू करो।") == .confirmFocus)
+            precondition(DeskCommand.casualHindi("हाँ") == nil)
+            precondition(DeskCommand.taskDraft("Aaj mujhe report bhejni hai aur bag pack karna hai, yeh list mein daal do.")
+                         == "report bhejni hai\nbag pack karna hai")
             let updateJSON = """
                 {"tag_name":"v0.10.0","draft":false,"prerelease":false,"assets":[
                 {"name":"Opportunity-Desk-Mac.zip","state":"uploaded",
