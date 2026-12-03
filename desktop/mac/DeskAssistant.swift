@@ -13,8 +13,8 @@ final class DeskWindow: NSWindow {
 final class VoicePanel: NSView {
     override func makeBackingLayer() -> CALayer {
         let layer = CAGradientLayer()
-        layer.colors = [NSColor(srgbRed: 0.13, green: 0.10, blue: 0.21, alpha: 1).cgColor,
-                        NSColor(srgbRed: 0.27, green: 0.20, blue: 0.42, alpha: 1).cgColor]
+        layer.colors = [NSColor(srgbRed: 0.057, green: 0.085, blue: 0.16, alpha: 1).cgColor,
+                        NSColor(srgbRed: 0.040, green: 0.058, blue: 0.11, alpha: 1).cgColor]
         layer.startPoint = CGPoint(x: 0, y: 1)
         layer.endPoint = CGPoint(x: 1, y: 0)
         return layer
@@ -23,7 +23,7 @@ final class VoicePanel: NSView {
 
 final class DeskSurface: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
+        NSColor(srgbRed: 0.073, green: 0.091, blue: 0.145, alpha: 1).setFill()
         dirtyRect.fill()
     }
 }
@@ -33,6 +33,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let settings = UserDefaults.standard
     private let audio = AVAudioEngine()
     private let speaker = AVSpeechSynthesizer()
+    private var utteranceID: ObjectIdentifier?
     private let events = EKEventStore()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -61,6 +62,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var runningShortcut = false
     private var timers: [Timer] = []
     private var window: NSWindow?
+    private let orb = AssistantOrb()
+    private let phaseLabel = NSTextField(labelWithString: AssistantPhase.standby.rawValue)
     private let status = NSTextField(wrappingLabelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
     private let reply = NSTextView()
@@ -72,8 +75,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let updateTitle = NSTextField(labelWithString: "")
     private let updateBanner = NSView()
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
-    private let railInk = NSColor(srgbRed: 0.13, green: 0.10, blue: 0.21, alpha: 1)
-    private let railTint = NSColor(srgbRed: 0.92, green: 0.87, blue: 1, alpha: 1)
+    private let railInk = NSColor(srgbRed: 0.055, green: 0.12, blue: 0.22, alpha: 1)
+    private let railTint = NSColor(srgbRed: 0.79, green: 0.87, blue: 0.99, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.delegate = self
@@ -143,11 +146,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     func windowDidMiniaturize(_ notification: Notification) { stop("Microphone off · window minimized") }
     func applicationDidHide(_ notification: Notification) { stop("Microphone off · app hidden") }
 
-    func verifyWindow(snapshot: String? = nil) -> Bool {
+    func verifyWindow(snapshot: String? = nil, phase: AssistantPhase = .standby) -> Bool {
         buildWindow()
         guard let window, let content = window.contentView, window.title == "Desk Assistant", listen.title == "Start listening" else {
             return false
         }
+        for voicePhase in AssistantPhase.allCases {
+            setPhase(voicePhase, "Voice state check")
+            guard phaseLabel.stringValue == voicePhase.rawValue else { return false }
+        }
+        setPhase(phase, phase == .standby ? "Microphone off" : "Voice state preview")
         if let snapshot {
             content.layoutSubtreeIfNeeded()
             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return false }
@@ -160,10 +168,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func buildWindow() {
         guard window == nil else { return }
-        let frame = NSRect(x: 0, y: 0, width: 750, height: 520)
+        let frame = NSRect(x: 0, y: 0, width: 850, height: 660)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Desk Assistant"
-        window.minSize = NSSize(width: 650, height: 500)
+        window.minSize = NSSize(width: 680, height: 600)
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.delegate = self
         let root = DeskSurface(frame: frame)
@@ -220,11 +229,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, notes, scan, attach])
+        let rail = NSStackView(views: [symbol, title, listen, plan, week, notes, work, progress, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
-        rail.setCustomSpacing(20, after: status)
+        rail.setCustomSpacing(22, after: title)
         rail.setCustomSpacing(17, after: listen)
         rail.setCustomSpacing(4, after: plan)
         rail.setCustomSpacing(4, after: week)
@@ -235,14 +244,28 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(rail)
 
-        let responseTitle = NSTextField(labelWithString: "Response")
-        responseTitle.font = .systemFont(ofSize: 28, weight: .bold)
+        let responseTitle = NSTextField(labelWithString: "Voice assistant")
+        responseTitle.font = .systemFont(ofSize: 26, weight: .bold)
+        let stage = AssistantStage()
+        stage.wantsLayer = true
+        let phase = NSStackView(views: [orb, phaseLabel, status])
+        phase.orientation = .vertical
+        phase.alignment = .centerX
+        phase.spacing = 4
+        phaseLabel.font = .systemFont(ofSize: 21, weight: .semibold)
+        phaseLabel.alignment = .center
+        status.alignment = .center
+        status.maximumNumberOfLines = 2
+        phase.translatesAutoresizingMaskIntoConstraints = false
+        stage.addSubview(phase)
+        phase.setCustomSpacing(0, after: orb)
+        setPhase(.standby, "Microphone off")
         let responseArea = NSScrollView()
         responseArea.borderType = .noBorder
         responseArea.hasVerticalScroller = true
         responseArea.autohidesScrollers = true
         responseArea.drawsBackground = true
-        responseArea.backgroundColor = .textBackgroundColor
+        responseArea.backgroundColor = NSColor(srgbRed: 0.052, green: 0.070, blue: 0.121, alpha: 1)
         responseArea.wantsLayer = true
         responseArea.layer?.cornerRadius = 14
         responseArea.layer?.borderWidth = 1
@@ -287,12 +310,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         updateBanner.layer?.cornerRadius = 11
         updateBanner.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
         updateBanner.isHidden = availableUpdate == nil
-        let workspace = NSStackView(views: [top, updateBanner, heard, responseArea])
+        let workspace = NSStackView(views: [top, updateBanner, stage, heard, responseArea])
         workspace.orientation = .vertical
         workspace.alignment = .leading
         workspace.spacing = 15
         workspace.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(workspace)
+        let preferredStageHeight = stage.heightAnchor.constraint(equalToConstant: 298)
+        preferredStageHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sidebar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -301,13 +326,21 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             rail.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 25),
             rail.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -22),
             rail.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 30),
-            status.widthAnchor.constraint(lessThanOrEqualTo: rail.widthAnchor),
             listen.widthAnchor.constraint(equalTo: rail.widthAnchor),
             workspace.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 24),
             workspace.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             workspace.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
             workspace.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
             top.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            stage.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            stage.heightAnchor.constraint(greaterThanOrEqualToConstant: 273),
+            preferredStageHeight,
+            phase.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            phase.centerYAnchor.constraint(equalTo: stage.centerYAnchor),
+            phase.widthAnchor.constraint(equalTo: stage.widthAnchor, constant: -40),
+            status.widthAnchor.constraint(lessThanOrEqualTo: phase.widthAnchor),
+            orb.widthAnchor.constraint(equalTo: phase.widthAnchor),
+            orb.heightAnchor.constraint(equalToConstant: 212),
             updateBanner.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             updateRow.topAnchor.constraint(equalTo: updateBanner.topAnchor, constant: 8),
             updateRow.bottomAnchor.constraint(equalTo: updateBanner.bottomAnchor, constant: -8),
@@ -315,13 +348,20 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             updateRow.trailingAnchor.constraint(equalTo: updateBanner.trailingAnchor, constant: -12),
             heard.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             responseArea.widthAnchor.constraint(equalTo: workspace.widthAnchor),
-            responseArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 180)
+            responseArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 90)
         ])
         window.contentView = root
         window.initialFirstResponder = listen
         window.center()
         self.window = window
-        setReply("Try “Start my day” for your schedule and priorities, or “Continue my portfolio” to pick up a saved project.")
+        setReply("Start listening and say “Plan my week” or “Read my notes about DevFest.”")
+    }
+
+    private func setPhase(_ phase: AssistantPhase, _ detail: String) {
+        orb.setPhase(phase)
+        phaseLabel.stringValue = phase.rawValue
+        phaseLabel.textColor = phase.color
+        status.stringValue = detail
     }
 
     private func setListenButton(active: Bool) {
@@ -483,6 +523,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false, hindi: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
+        setPhase(.thinking, "Checking Calendar")
         requestingPermission = true
         let request = UUID()
         calendarRequest = request
@@ -513,7 +554,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             }
             if spoken && active && NSApp.isActive { say(brief) }
             else if spoken && active { stop("Microphone off · window inactive"); setReply(brief) }
-            else { setReply(brief) }
+            else { setPhase(.standby, "Microphone off"); setReply(brief) }
         }
     }
 
@@ -690,7 +731,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func verifyTurn(_ words: String, audio: VoiceCapture) {
         let id = UUID()
         verification = id
-        status.stringValue = "Checking voice locally…"
+        setPhase(.thinking, "Checking your voice on this Mac")
         Task {
             let sample = await Task.detached(priority: .userInitiated) { OwnerVoice.embedding(audio) }.value
             guard verification == id, active, NSApp.isActive else { return }
@@ -760,7 +801,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         active = true
         voiceTest = test
         setListenButton(active: true)
-        status.stringValue = wakeResponse ? "Wake phrase heard" : "Checking speech permissions…"
+        setPhase(.waking, wakeResponse ? "“Hey, bro” detected" : "Checking speech permissions")
         if wakeResponse { setReply("Getting ready to listen…") }
         requestingPermission = true
         SFSpeechRecognizer.requestAuthorization { [weak self] permission in
@@ -789,6 +830,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func beginTurn() {
         guard active, NSApp.isActive else { stop("Microphone off"); return }
+        wake = nil
         stopCapture()
         let locale = Locale(identifier: settings.string(forKey: "speechLanguage") ?? "en-IN")
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
@@ -824,7 +866,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         installedTap = true
         audio.prepare()
         do { try audio.start() } catch { stop("Could not start the microphone."); return }
-        status.stringValue = offline ? "Listening · on device" : "Listening · Apple speech service"
+        setPhase(.listening, offline ? "On-device microphone session" : "Using Apple speech recognition")
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.turnID == id else { return }
@@ -894,9 +936,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         wake?.cancel()
         wake = nil
         stopCapture()
+        utteranceID = nil
         speaker.stopSpeaking(at: .immediate)
         setListenButton(active: false)
-        status.stringValue = message
+        setPhase(.standby, message)
     }
 
     private func finishTurn(_ spoken: String) {
@@ -919,6 +962,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func runTurn(_ words: String) {
         setHeard(words)
+        setPhase(.thinking, "Processing your request")
         let draft = DeskCommand.taskDraft(words)
         if !draft.isEmpty || DeskCommand.showTasks(words) {
             let hindi = words.range(of: #"(?i)\p{Devanagari}|aaj mujhe|mere kaam|meri list|list (?:mein|me) daal do"#,
@@ -950,23 +994,45 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func say(_ message: String) {
         stopCapture()
+        wake?.cancel()
+        wake = nil
         setReply(message)
-        status.stringValue = "Replying"
         let line = AVSpeechUtterance(string: message)
         let hindi = message.range(of: #"\p{Devanagari}"#, options: .regularExpression) != nil
         let selected = settings.string(forKey: "speechLanguage") ?? "en-IN"
         line.voice = AVSpeechSynthesisVoice(language: hindi ? "hi-IN" : selected == "hi-IN" ? "en-IN" : selected)
             ?? AVSpeechSynthesisVoice(language: "en-US")
+        utteranceID = ObjectIdentifier(line)
+        if speaker.isSpeaking { speaker.stopSpeaking(at: .immediate) }
         speaker.speak(line)
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            guard self.active else { self.status.stringValue = "Microphone off"; return }
+            guard let self, self.utteranceID == id else { return }
+            self.setPhase(.speaking, "Microphone paused during reply")
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.utteranceID == id else { return }
+            self.utteranceID = nil
+            guard self.active else { self.setPhase(.standby, "Microphone off"); return }
+            self.setPhase(.waking, "Reopening the microphone")
             let work = DispatchWorkItem { [weak self] in if self?.active == true { self?.beginTurn() } }
             self.wake = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.utteranceID == id else { return }
+            self.stop("Voice reply interrupted")
         }
     }
 
@@ -1119,7 +1185,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .resume(let name): resumeProject(name)
         case .openProject:
             guard let (url, until) = projectLink, until > Date() else { say("Ask me to continue a saved project first."); return }
-            projectLink = nil
+            stop("Microphone off · opening project")
             NSWorkspace.shared.open(url)
         case .openApp(let name):
             guard let identifier = DeskCommand.appIDs[name],
@@ -1277,11 +1343,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let folder = settings.string(forKey: "voiceNotesFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
         let device = settings.string(forKey: "voiceNotesDevice") ?? UUID().uuidString.lowercased()
         settings.set(device, forKey: "voiceNotesDevice")
-        setReply(text == nil ? "Checking voice notes…" : "Saving voice note…")
+        let detail = text == nil ? "Checking voice notes" : "Saving voice note"
+        setPhase(.thinking, detail)
+        setReply(detail + "…")
         Task {
             let result = await VoiceNotes.update(folder: folder, device: device, adding: text)
             guard noteRequest == request else { return }
             noteRequest = nil
+            if !active { setPhase(.standby, "Microphone off") }
             then(result)
         }
     }
@@ -1411,7 +1480,8 @@ enum DeskAssistantApp {
         let delegate = DeskAssistant()
         if let check = CommandLine.arguments.firstIndex(of: "--self-test-window") {
             let snapshot = CommandLine.arguments.dropFirst(check + 1).first
-            precondition(delegate.verifyWindow(snapshot: snapshot))
+            let state = CommandLine.arguments.dropFirst(check + 2).first.flatMap(AssistantPhase.init(rawValue:)) ?? .standby
+            precondition(delegate.verifyWindow(snapshot: snapshot, phase: state))
             print("Mac assistant window built with microphone off.")
             return
         }

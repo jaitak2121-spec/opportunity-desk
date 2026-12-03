@@ -58,6 +58,8 @@ Refresh and update are explicit actions. Imports keep the newer version of each 
 
 ## Talk to Desk Assistant on your Mac
 
+The orb lights up after the wake phrase and shows **Listening**, **Thinking**, or **Speaking** during the session. The sidebar keeps **Start my day**, **Week schedule**, and **Voice notes** together. The orb follows the macOS Reduce Motion setting.
+
 1. Extract the Mac ZIP and move **Desk Assistant.app** to Applications. Open it and choose **Voice setup → Test my voice**. macOS will ask for microphone and speech recognition permissions. Choose the English locale that understands you and add names or phrases if needed. The app prefers on-device speech. Apple’s online recognizer is optional.
 2. Start a session and try **“Open Calendar,” “Show Downloads,” “Search for hackathons,” “Remember this: rehearse Friday,”** or **“Set a timer for five minutes.”** Say **“Stop listening”** to end. The assistant also stops listening when its window closes or the app loses focus. Voice notes are stored locally on the device where you spoke.
 3. For your own workflows, create shortcuts in the macOS Shortcuts app and list their exact names in **Voice setup**. Say **“Run shortcut Focus Mode,”** then **“Confirm shortcut.”** The assistant checks the allowed list and asks for macOS device authentication before running it. [Apple Local Authentication](https://developer.apple.com/documentation/localauthentication/lapolicy/deviceownerauthentication)
