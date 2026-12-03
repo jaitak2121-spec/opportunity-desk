@@ -11,7 +11,8 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     private static final Pattern MINUTES = Pattern.compile("\\b(\\d{1,3}|five|ten|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|sixty)\\s*min(?:ute)?s?\\b");
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
-    private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|note this)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
+    private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|take a note|note this|नोट कर लो|note kar lo)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
+    private static final Pattern NOTE_SEARCH = Pattern.compile("(?is)^(?:find (?:my )?notes (?:about|for)|search (?:my )?notes for|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:(?:\\s*[:;,]\\s*|\\s+)(.*?))?[.!?।]*$");
     private static final Pattern GOAL = Pattern.compile("(?is)^(?:set|add|create) (?:a |my )?goal(?:\\s*:\\s*|\\s+to\\s+)(.+)$");
     private static final Pattern GREETING = Pattern.compile("(?i)^hey[, ]+bro(?:[,.:!? ]+|$)");
     private static final Pattern CAPTURE = Pattern.compile("(?i)^(?:i (?:just )?found|capture) (?:a |an |this )?(hackathon|internship|scholarship|opportunity)(?=$|[ :,.!?])[ :,.!?]*(.*)$");
@@ -85,8 +86,31 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     }
 
     static String noteText(String words) {
-        var match = NOTE.matcher(words.trim());
+        var match = NOTE.matcher(withoutGreeting(words));
         return match.matches() ? match.group(1).trim() : "";
+    }
+
+    // Null means this was a different command. An empty query opens all notes.
+    static String noteQuery(String words) {
+        if (normalized(words).replaceFirst("।$", "").matches(
+            "(?:show|open|read|search) (?:my |saved |voice )?notes|मेरे नोट दिखाओ|mere notes dikhao")) return "";
+        var match = NOTE_SEARCH.matcher(withoutGreeting(words));
+        if (!match.matches()) return null;
+        return match.group(1) == null ? "" : match.group(1).trim();
+    }
+
+    static boolean hindiNote(String words) {
+        return withoutGreeting(words).toLowerCase(Locale.ROOT)
+            .matches("(?s)^(?:नोट |मेरे नोट |note (?:kar lo|dhundo|dhoondo)|mere notes dikhao).*");
+    }
+
+    static boolean noteMatches(String text, String query) {
+        String value = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        String filter = java.text.Normalizer.normalize(query.trim(), java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        for (String term : filter.split("(?U)\\s+")) {
+            if (!value.contains(term)) return false;
+        }
+        return true;
     }
 
     static String goalText(String words) {

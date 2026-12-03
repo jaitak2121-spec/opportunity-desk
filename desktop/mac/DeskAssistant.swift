@@ -159,10 +159,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func buildWindow() {
         guard window == nil else { return }
-        let frame = NSRect(x: 0, y: 0, width: 750, height: 485)
+        let frame = NSRect(x: 0, y: 0, width: 750, height: 520)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Desk Assistant"
-        window.minSize = NSSize(width: 650, height: 465)
+        window.minSize = NSSize(width: 650, height: 500)
         window.isReleasedWhenClosed = false
         window.delegate = self
         let root = DeskSurface(frame: frame)
@@ -201,13 +201,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let work = NSButton(title: "Work list", target: self, action: #selector(openWorkList))
         work.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
         work.imagePosition = .imageLeading
+        let notes = NSButton(title: "Voice notes", target: self, action: #selector(openVoiceNotes))
+        notes.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: nil)
+        notes.imagePosition = .imageLeading
         let scan = NSButton(title: "Scan image", target: self, action: #selector(scanImage))
         scan.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
         scan.imagePosition = .imageLeading
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, work, scan, attach] {
+        for item in [plan, week, progress, work, notes, scan, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -216,7 +219,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, scan, attach])
+        let rail = NSStackView(views: [symbol, title, status, listen, plan, week, progress, work, notes, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
@@ -226,6 +229,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
         rail.setCustomSpacing(4, after: work)
+        rail.setCustomSpacing(4, after: notes)
         rail.setCustomSpacing(4, after: scan)
         rail.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(rail)
@@ -340,7 +344,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     @objc private func showHelp() {
-        setReply("Try “Start my day”, “Start focus”, “Start hackathon mode”, “Continue my portfolio”, or “Review my progress”. Say “Stop listening” to end.")
+        setReply("Try “Start my day”, “Start focus”, “Continue my portfolio”, or “Find notes about registration”. Say “Stop listening” to end.")
     }
 
     @objc private func attachPlan() {
@@ -919,7 +923,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
         if command != .openProject { projectLink = nil }
-        handle(command, hindi: DeskCommand.casualHindi(words) != nil)
+        handle(command, hindi: DeskCommand.casualHindi(words) != nil || DeskCommand.hindiNote(words))
     }
 
     private func setHeard(_ message: String) {
@@ -1138,11 +1142,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 notes.append(String(text.prefix(4000)))
                 let url = try notesURL()
                 try JSONEncoder().encode(notes).write(to: url, options: .atomic)
-                say("Saved a voice note on this Mac.")
-            } catch { say("I couldn’t save your note.") }
+                say(hindi ? "ठीक है, नोट सेव कर दिया।" : "Saved a voice note on this Mac.")
+            } catch { say(hindi ? "नोट सेव नहीं हो पाया।" : "I couldn’t save your note.") }
         case .notes:
             let notes = readNotes().suffix(2)
             say(notes.isEmpty ? "There are no saved voice notes on this Mac." : notes.joined(separator: ". Next note: "))
+        case .findNotes(let query): showVoiceNotes(query: query)
         case .timer(let seconds):
             timers.removeAll { !$0.isValid }
             guard timers.count < 8 else { say("There are already eight timers running."); return }
@@ -1185,6 +1190,54 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             runningShortcut = true
             say("Running \(name).")
         } catch { say("I couldn’t start that shortcut.") }
+    }
+
+    @objc private func openVoiceNotes() {
+        showVoiceNotes(query: "")
+    }
+
+    private func showVoiceNotes(query: String) {
+        stop("Microphone off")
+        let alert = NSAlert()
+        alert.messageText = "Voice notes"
+        alert.addButton(withTitle: "Close")
+        let search = NSSearchField(frame: NSRect(x: 0, y: 234, width: 410, height: 24))
+        search.placeholderString = "Search voice notes"
+        search.setAccessibilityLabel("Search voice notes")
+        search.stringValue = query
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 410, height: 224))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        let results = NSTextView(frame: scroll.contentView.bounds)
+        results.isEditable = false
+        results.isSelectable = true
+        results.font = .systemFont(ofSize: 15)
+        results.textContainerInset = NSSize(width: 8, height: 10)
+        results.isVerticallyResizable = true
+        results.autoresizingMask = [.width]
+        results.minSize = NSSize(width: 0, height: scroll.contentView.bounds.height)
+        results.textContainer?.widthTracksTextView = true
+        results.setAccessibilityLabel("Matching voice notes")
+        scroll.documentView = results
+        let body = NSView(frame: NSRect(x: 0, y: 0, width: 410, height: 258))
+        body.addSubview(search)
+        body.addSubview(scroll)
+        alert.accessoryView = body
+        let notes = readNotes()
+        func update() {
+            let matches = notes.reversed().filter { DeskCommand.noteMatches($0, query: search.stringValue) }
+            results.string = notes.isEmpty ? "Say “Remember this” followed by a note to save it here."
+                : matches.isEmpty ? "No matching voice notes." : matches.joined(separator: "\n\n")
+            results.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        }
+        update()
+        let observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification,
+                                                               object: search, queue: .main) { _ in
+            MainActor.assumeIsolated { update() }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        alert.window.initialFirstResponder = search
+        alert.runModal()
     }
 
     private func notesURL() throws -> URL {
@@ -1262,6 +1315,13 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Set a timer for five minutes") == .timer(300))
             precondition(DeskCommand.parse("Don't set a timer for five minutes") == .unknown)
             precondition(DeskCommand.parse("Remember this: prep for Friday") == .remember("prep for Friday"))
+            precondition(DeskCommand.parse("Hey, bro, note kar lo: DevFest demo on Friday") == .remember("DevFest demo on Friday"))
+            precondition(DeskCommand.parse("Search my notes for DevFest registration?") == .findNotes("DevFest registration"))
+            precondition(DeskCommand.parse("नोट ढूँढो: पंजीकरण।") == .findNotes("पंजीकरण"))
+            precondition(DeskCommand.parse("मेरे नोट दिखाओ।") == .findNotes(""))
+            precondition(DeskCommand.parse("Search for DevFest") == .web("DevFest"))
+            precondition(DeskCommand.noteMatches("DevFest: confirm registration", query: "REGISTRATION devfest"))
+            precondition(!DeskCommand.noteMatches("DevFest: write the pitch", query: "devfest registration"))
             precondition(DeskCommand.parse("Run shortcut Focus Mode") == .shortcut("Focus Mode"))
             precondition(DeskCommand.allowedShortcut("focus mode", configured: "Focus Mode, Open Work") == "Focus Mode")
             precondition(DeskCommand.allowedShortcut("delete all", configured: "Focus Mode") == nil)

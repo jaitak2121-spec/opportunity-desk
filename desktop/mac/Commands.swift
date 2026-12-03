@@ -3,7 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
-    case openApp(String), folder(String), web(String), remember(String), timer(Int), shortcut(String), unknown
+    case openApp(String), folder(String), web(String), remember(String), findNotes(String), timer(Int), shortcut(String), unknown
 
     private static func withoutGreeting(_ words: String) -> String {
         words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,6 +36,17 @@ enum DeskCommand: Equatable {
                 "meri list dikhao", "meri list kholo", "mere kaam dikhao"].contains(stripped)
     }
 
+    static func hindiNote(_ words: String) -> Bool {
+        withoutGreeting(words).range(of: #"(?i)^(?:नोट |मेरे नोट |note (?:kar lo|dhundo|dhoondo)|mere notes dikhao)"#,
+                                    options: .regularExpression) != nil
+    }
+
+    static func noteMatches(_ text: String, query: String) -> Bool {
+        query.split(whereSeparator: \.isWhitespace).allSatisfy {
+            text.range(of: String($0), options: .caseInsensitive) != nil
+        }
+    }
+
     static func taskDraft(_ words: String) -> String {
         var text = withoutGreeting(words)
         let prefix = #"(?i)^(?:write down my tasks|add(?: to)? my work list|मेरे काम लिखो|मेरी लिस्ट में जोड़ो|(?:ये|यह) लिस्ट में डाल दो|(?:ye|yeh) list (?:mein|me) daal do|mere kaam likho|आज मुझे|aaj mujhe)(?:\s*[:;,।-]\s*|\s+)"#
@@ -56,7 +67,7 @@ enum DeskCommand: Equatable {
         if let hindi = casualHindi(input) { return hindi }
         let text = withoutGreeting(input)
         let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
         func rest(_ prefix: String) -> String {
             String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -79,7 +90,9 @@ enum DeskCommand: Equatable {
              "what's on my calendar this week": return .week
         case "show my prep plan", "read my shared plan", "show my goals": return .sharedPlan
         case "review my progress", "show my targets", "how am i doing": return .progress
-        case "read my notes", "open my notes", "show my notes": return .notes
+        case "read my notes": return .notes
+        case "open my notes", "show my notes", "show voice notes", "search my notes", "search notes",
+             "मेरे नोट दिखाओ", "mere notes dikhao": return .findNotes("")
         case "confirm shortcut": return .confirmShortcut
         case "cancel", "cancel shortcut", "never mind": return .cancel
         default: break
@@ -88,9 +101,16 @@ enum DeskCommand: Equatable {
             let name = String(lower.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
             if !name.isEmpty { return .resume(name) }
         }
-        for prefix in ["remember this", "save a note", "take a note"] where lower.hasPrefix(prefix + " ") || lower.hasPrefix(prefix + ":") {
-            let note = rest(prefix).trimmingCharacters(in: CharacterSet(charactersIn: " :,"))
+        let notePrefix = #"(?i)^(?:remember this|save a note|take a note|नोट कर लो|note kar lo)(?:\s*[:;,]\s*|\s+)"#
+        if let range = text.range(of: notePrefix, options: .regularExpression) {
+            let note = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !note.isEmpty { return .remember(note) }
+        }
+        let searchPrefix = #"(?i)^(?:find (?:my )?notes (?:about|for)|search (?:my )?notes for|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:\s*[:;,]\s*|\s+|(?=[.!?।]*$))"#
+        if let range = text.range(of: searchPrefix, options: .regularExpression) {
+            let query = String(text[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: ".!?।")
+                .union(.whitespacesAndNewlines))
+            return .findNotes(query)
         }
         for prefix in ["search the web for ", "search for ", "look up "] where lower.hasPrefix(prefix) {
             let query = rest(prefix)

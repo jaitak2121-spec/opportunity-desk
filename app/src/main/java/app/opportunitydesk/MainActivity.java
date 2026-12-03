@@ -13,6 +13,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.CalendarContract;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.Gravity;
 import android.view.WindowInsets;
@@ -2715,6 +2717,15 @@ public final class MainActivity extends Activity {
                 return;
             }
             pendingFocusStart = null;
+            String noteQuery = AssistantCommand.noteQuery(prompt);
+            if (noteQuery != null) {
+                respond(AssistantCommand.hindiNote(prompt) ? "अपने नोट यहाँ देख लो।" : "Your voice notes are ready to open.",
+                    spoken, () -> {
+                        dialog.dismiss();
+                        showAssistantNotes(noteQuery);
+                    });
+                return;
+            }
             if (!casual.isEmpty()) {
                 var now = ZonedDateTime.now();
                 AssistantReply reply = switch (casual) {
@@ -2761,7 +2772,8 @@ public final class MainActivity extends Activity {
             } else if (!note.isEmpty()) {
                 saveAssistantNote(note);
                 lastText = note;
-                respond("Saved to Voice notes.", spoken, this::openNotes);
+                respond(AssistantCommand.hindiNote(prompt) ? "ठीक है, नोट सेव कर दिया।" : "Saved to Voice notes.",
+                    spoken, this::openNotes);
             } else if (previous) {
                 respond("There’s nothing to save yet. Say “Remember this” followed by a note.", spoken, null);
             } else if (AssistantCommand.research(prompt) || researchFollowUp(prompt)) {
@@ -3112,15 +3124,36 @@ public final class MainActivity extends Activity {
     }
 
     private void showAssistantNotes() {
+        showAssistantNotes("");
+    }
+
+    private void showAssistantNotes(String initialQuery) {
         LinearLayout content = dialogBody();
+        EditText search = field(content, "Search voice notes", initialQuery);
+        search.setSingleLine(true);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        content.addView(results);
         JSONArray rows = DeskData.array(this, "assistantNotes");
         var dialog = new AlertDialog.Builder(this).setTitle("Voice notes").setView(scroll(content))
             .setNegativeButton("Close", null).create();
-        if (rows.length() == 0) addText(content, "Say “Remember this” followed by a note to save it here.", 16, MUTED, false);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                renderVoiceNotes(results, dialog, rows, text.toString());
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        renderVoiceNotes(results, dialog, rows, initialQuery);
+        dialog.show();
+    }
+
+    private void renderVoiceNotes(LinearLayout results, AlertDialog dialog, JSONArray rows, String query) {
+        results.removeAllViews();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject note = rows.optJSONObject(i);
-            if (note == null) continue;
-            LinearLayout row = card(content, Color.WHITE);
+            if (note == null || !AssistantCommand.noteMatches(note.optString("text"), query)) continue;
+            LinearLayout row = card(results, Color.WHITE);
             addText(row, note.optString("text"), 16, INK, false);
             addButton(row, "Edit note", false, () -> {
                 dialog.dismiss();
@@ -3134,7 +3167,7 @@ public final class MainActivity extends Activity {
                     DeskData.touch(note);
                     getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
                     edit.dismiss();
-                    showAssistantNotes();
+                    showAssistantNotes(query);
                 });
             });
             addButton(row, "Delete note", false, () -> confirmDelete("note", () -> {
@@ -3142,10 +3175,12 @@ public final class MainActivity extends Activity {
                 for (int j = 0; j < rows.length(); j++) if (rows.optJSONObject(j) != note) remaining.put(rows.optJSONObject(j));
                 getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", remaining.toString()).apply();
                 dialog.dismiss();
-                showAssistantNotes();
+                showAssistantNotes(query);
             }));
         }
-        dialog.show();
+        if (results.getChildCount() == 0) addText(results,
+            rows.length() == 0 ? "Say “Remember this” followed by a note to save it here." : "No matching voice notes.",
+            16, MUTED, false);
     }
 
     private void showResearchSetup() {

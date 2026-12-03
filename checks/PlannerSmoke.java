@@ -66,6 +66,14 @@ public final class PlannerSmoke {
         check(AssistantCommand.parse("Connect to my laptop").kind() == AssistantCommand.Kind.REMOTE, "explicit remote laptop request");
         check(AssistantCommand.parse("What is due on my laptop?").kind() == AssistantCommand.Kind.DEADLINES, "mentioning laptop does not trigger remote access");
         check(AssistantCommand.noteText("Remember this: test my pitch").equals("test my pitch"), "explicit note capture");
+        check(AssistantCommand.noteText("Hey, bro, note kar lo: DevFest demo on Friday").equals("DevFest demo on Friday"), "Hinglish note preserves its text");
+        check(AssistantCommand.noteQuery("Search my notes for DevFest registration?").equals("DevFest registration"), "local notes take precedence over web search");
+        check(AssistantCommand.noteQuery("नोट ढूँढो: पंजीकरण।").equals("पंजीकरण"), "Hindi note search");
+        check(AssistantCommand.noteQuery("Show my notes").isEmpty(), "open all notes");
+        check(AssistantCommand.noteQuery("Search my notes for?").isEmpty(), "empty local search stays local");
+        check(AssistantCommand.noteQuery("Search for DevFest") == null, "browser search is a different command");
+        check(AssistantCommand.noteMatches("DevFest: confirm registration", "REGISTRATION devfest")
+            && !AssistantCommand.noteMatches("DevFest: write the pitch", "devfest registration"), "all note search terms match");
         check(AssistantCommand.savePrevious("Save that."), "save previous answer");
         check(AssistantCommand.noteText("I think I might remember this").isEmpty(), "casual speech is not a note");
         check(AssistantCommand.research("Research the hackathon eligibility"), "explicit research");
