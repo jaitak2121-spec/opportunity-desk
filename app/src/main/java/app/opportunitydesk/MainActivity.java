@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
     private static final String[] ELIGIBILITY = {"Not checked", "Eligible", "Ineligible"};
     private static final int SCAN_ENGLISH_IMAGE = 16;
     private static final int SCAN_HINDI_IMAGE = 17;
+    private static final int LINK_VOICE_NOTES = 18;
     private final List<JSONObject> opportunities = new ArrayList<>();
     private final List<JSONObject> goals = new ArrayList<>();
     private final List<JSONObject> checkIns = new ArrayList<>();
@@ -153,6 +154,7 @@ public final class MainActivity extends Activity {
         watchCalendar();
         if (tab == 0) render();
         checkForUpdate();
+        if (!VoiceNotes.folder(this).isEmpty()) VoiceNotes.refresh(this, success -> {});
     }
 
     private void checkForUpdate() {
@@ -2120,6 +2122,25 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == LINK_VOICE_NOTES) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                int access = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                if ((data.getFlags() & access) != access) {
+                    handoffMessage("Choose a folder that allows reading and writing.");
+                    return;
+                }
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, access);
+                    linkNotesFolder(uri.toString());
+                    VoiceNotes.refresh(this, success -> handoffMessage(success
+                        ? "Voice notes folder synced." : "Couldn’t sync voice notes. Check the folder connection."));
+                } catch (SecurityException error) {
+                    handoffMessage("This provider couldn’t keep the notes folder linked.");
+                }
+            }
+            return;
+        }
         if (request == SCAN_ENGLISH_IMAGE || request == SCAN_HINDI_IMAGE) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 scanImage(data.getData(), request == SCAN_HINDI_IMAGE);
@@ -3049,13 +3070,26 @@ public final class MainActivity extends Activity {
     }
 
     private void saveAssistantNote(String text) {
-        var note = new JSONObject();
-        DeskData.touch(note);
-        put(note, "text", text.substring(0, Math.min(text.length(), 16_000)));
-        JSONArray current = DeskData.array(this, "assistantNotes");
-        var rows = new JSONArray().put(note);
-        for (int i = 0; i < current.length(); i++) rows.put(current.optJSONObject(i));
-        getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
+        VoiceNotes.save(this, null, text);
+        syncSavedVoiceNotes();
+    }
+
+    private void syncSavedVoiceNotes() {
+        if (!VoiceNotes.folder(this).isEmpty()) VoiceNotes.refresh(this, success -> {
+            if (!success) handoffMessage("Note saved on this phone. Sync will retry when you open Voice notes.");
+        });
+    }
+
+    private void linkNotesFolder(String folder) {
+        String previous = VoiceNotes.folder(this);
+        if (previous.equals(folder)) return;
+        VoiceNotes.link(this, folder);
+        if (!previous.isEmpty() && !previous.equals(getPreferences(MODE_PRIVATE).getString("linkedPlan", ""))) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(previous),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (SecurityException ignored) {}
+        }
     }
 
     private void showWorkList(String draft, boolean hindi) {
@@ -3129,23 +3163,43 @@ public final class MainActivity extends Activity {
 
     private void showAssistantNotes(String initialQuery) {
         LinearLayout content = dialogBody();
+        boolean linked = !VoiceNotes.folder(this).isEmpty();
         EditText search = field(content, "Search voice notes", initialQuery);
         search.setSingleLine(true);
         LinearLayout results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         content.addView(results);
-        JSONArray rows = DeskData.array(this, "assistantNotes");
         var dialog = new AlertDialog.Builder(this).setTitle("Voice notes").setView(scroll(content))
             .setNegativeButton("Close", null).create();
+        addButton(content, linked ? "Change sync folder" : "Link sync folder", false, () -> {
+            dialog.dismiss();
+            new AlertDialog.Builder(this).setTitle("Sync voice notes")
+                .setMessage("Choose a private folder that also syncs to your Mac. Voice note text from this phone is saved there as readable files.")
+                .setPositiveButton("Choose folder", (d, which) -> startActivityForResult(
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    LINK_VOICE_NOTES))
+                .setNegativeButton("Cancel", null).show();
+        });
+        if (linked) addButton(content, "Disconnect sync", false, () -> {
+            linkNotesFolder("");
+            dialog.dismiss();
+            showAssistantNotes(initialQuery);
+        });
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                renderVoiceNotes(results, dialog, rows, text.toString());
+                renderVoiceNotes(results, dialog, VoiceNotes.visible(MainActivity.this), text.toString());
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        renderVoiceNotes(results, dialog, rows, initialQuery);
+        renderVoiceNotes(results, dialog, VoiceNotes.visible(this), initialQuery);
         dialog.show();
+        if (linked) VoiceNotes.refresh(this, success -> runOnUiThread(() -> {
+            if (!dialog.isShowing() || isDestroyed()) return;
+            renderVoiceNotes(results, dialog, VoiceNotes.visible(this), value(search));
+            if (!success) handoffMessage("Couldn’t fully sync. Showing notes available on this phone.");
+        }));
     }
 
     private void renderVoiceNotes(LinearLayout results, AlertDialog dialog, JSONArray rows, String query) {
@@ -3162,18 +3216,13 @@ public final class MainActivity extends Activity {
                 AlertDialog edit = formDialog("Edit voice note", form);
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                     if (!required(field)) return;
-                    String edited = value(field);
-                    put(note, "text", edited.substring(0, Math.min(edited.length(), 16_000)));
-                    DeskData.touch(note);
-                    getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", rows.toString()).apply();
+                    VoiceNotes.save(this, note, value(field));
                     edit.dismiss();
                     showAssistantNotes(query);
                 });
             });
             addButton(row, "Delete note", false, () -> confirmDelete("note", () -> {
-                var remaining = new JSONArray();
-                for (int j = 0; j < rows.length(); j++) if (rows.optJSONObject(j) != note) remaining.put(rows.optJSONObject(j));
-                getPreferences(MODE_PRIVATE).edit().putString("assistantNotes", remaining.toString()).apply();
+                VoiceNotes.save(this, note, null);
                 dialog.dismiss();
                 showAssistantNotes(query);
             }));

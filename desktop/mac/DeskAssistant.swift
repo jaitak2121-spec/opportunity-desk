@@ -66,6 +66,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let reply = NSTextView()
     private var availableUpdate: AppUpdate?
     private var scanningImage = false
+    private var noteRequest: UUID?
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
     private let updateTitle = NSTextField(labelWithString: "")
@@ -131,7 +132,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setReply("Enable the Hey, bro shortcut in Voice setup, then try again.")
             return
         }
-        startListening()
+        startListening(wakeResponse: true)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -753,13 +754,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setReply("Focus routine saved. Say “Start focus” to preview it.")
     }
 
-    private func startListening(test: Bool = false) {
+    private func startListening(test: Bool = false, wakeResponse: Bool = false) {
         guard !active && !requestingPermission else { return }
         pending = nil
         active = true
         voiceTest = test
         setListenButton(active: true)
-        status.stringValue = "Checking speech permissions…"
+        status.stringValue = wakeResponse ? "Wake phrase heard" : "Checking speech permissions…"
+        if wakeResponse { setReply("Getting ready to listen…") }
         requestingPermission = true
         SFSpeechRecognizer.requestAuthorization { [weak self] permission in
             DispatchQueue.main.async {
@@ -774,7 +776,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                         guard self.active, self.requestingPermission else { return }
                         self.requestingPermission = false
                         guard allowed else { self.stop("Allow Microphone in Privacy & Security settings."); return }
-                        self.beginTurn()
+                        if wakeResponse && NSApp.isActive {
+                            self.say(self.settings.string(forKey: "speechLanguage") == "hi-IN" ? "हाँ, बोलो।" : "I’m here.")
+                        } else {
+                            self.beginTurn()
+                        }
                     }
                 }
             }
@@ -799,7 +805,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = offline
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening"] +
+        request.contextualStrings = ["Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
+                                     "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }.filter { !$0.isEmpty }
@@ -875,6 +882,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         voiceTest = false
         requestingPermission = false
         calendarRequest = nil
+        noteRequest = nil
         pending = nil
         pendingFocus = nil
         projectLink = nil
@@ -1137,16 +1145,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setReply("Opening a web search for " + query)
             NSWorkspace.shared.open(target)
         case .remember(let text):
-            do {
-                var notes = readNotes()
-                notes.append(String(text.prefix(4000)))
-                let url = try notesURL()
-                try JSONEncoder().encode(notes).write(to: url, options: .atomic)
-                say(hindi ? "ठीक है, नोट सेव कर दिया।" : "Saved a voice note on this Mac.")
-            } catch { say(hindi ? "नोट सेव नहीं हो पाया।" : "I couldn’t save your note.") }
-        case .notes:
-            let notes = readNotes().suffix(2)
-            say(notes.isEmpty ? "There are no saved voice notes on this Mac." : notes.joined(separator: ". Next note: "))
+            withVoiceNotes(adding: text) { result in
+                if !result.saved { self.say(hindi ? "नोट सेव नहीं हो पाया।" : "I couldn’t save your note.") }
+                else if !result.synced { self.say(hindi ? "नोट इस मैक पर सेव है। सिंक फिर से कोशिश करेगा।"
+                    : "Saved on this Mac. Sync will retry when you open Voice notes.") }
+                else { self.say(hindi ? "ठीक है, नोट सेव कर दिया।" : "Saved your voice note.") }
+            }
+        case .notes: speakVoiceNotes(query: "", hindi: hindi)
+        case .readNotes(let query): speakVoiceNotes(query: query, hindi: hindi)
         case .findNotes(let query): showVoiceNotes(query: query)
         case .timer(let seconds):
             timers.removeAll { !$0.isValid }
@@ -1198,9 +1204,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func showVoiceNotes(query: String) {
         stop("Microphone off")
+        withVoiceNotes { result in self.showVoiceNotesPanel(query: query, result: result) }
+    }
+
+    private func showVoiceNotesPanel(query: String, result: VoiceNotes.Result) {
         let alert = NSAlert()
         alert.messageText = "Voice notes"
+        let linked = settings.string(forKey: "voiceNotesFolder") != nil
+        if linked && !result.synced { alert.informativeText = "Sync is unavailable. Showing saved and cached notes." }
         alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: linked ? "Change sync folder" : "Link sync folder")
+        if linked { alert.addButton(withTitle: "Disconnect sync") }
         let search = NSSearchField(frame: NSRect(x: 0, y: 234, width: 410, height: 24))
         search.placeholderString = "Search voice notes"
         search.setAccessibilityLabel("Search voice notes")
@@ -1223,9 +1237,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         body.addSubview(search)
         body.addSubview(scroll)
         alert.accessoryView = body
-        let notes = readNotes()
+        let notes = result.notes
         func update() {
-            let matches = notes.reversed().filter { DeskCommand.noteMatches($0, query: search.stringValue) }
+            let matches = notes.filter { DeskCommand.noteMatches($0, query: search.stringValue) }
             results.string = notes.isEmpty ? "Say “Remember this” followed by a note to save it here."
                 : matches.isEmpty ? "No matching voice notes." : matches.joined(separator: "\n\n")
             results.scrollRangeToVisible(NSRange(location: 0, length: 0))
@@ -1237,20 +1251,49 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         alert.window.initialFirstResponder = search
-        alert.runModal()
+        let choice = alert.runModal()
+        if choice == .alertSecondButtonReturn { linkVoiceNotesFolder() }
+        if choice == .alertThirdButtonReturn && linked {
+            settings.removeObject(forKey: "voiceNotesFolder")
+            setReply("Voice note sync disconnected.")
+        }
     }
 
-    private func notesURL() throws -> URL {
-        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let directory = base.appendingPathComponent("Opportunity Desk", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent("voice-notes.json")
+    private func linkVoiceNotesFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose the same private folder you linked on Android. Voice note text is saved in that folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        settings.set(url.path, forKey: "voiceNotesFolder")
+        withVoiceNotes { result in
+            self.setReply(result.synced ? "Voice notes folder synced." : "Couldn’t sync voice notes. Check the folder connection.")
+        }
     }
 
-    private func readNotes() -> [String] {
-        guard let url = try? notesURL(), let bytes = try? Data(contentsOf: url),
-              let notes = try? JSONDecoder().decode([String].self, from: bytes) else { return [] }
-        return notes
+    private func withVoiceNotes(adding text: String? = nil, then: @escaping (VoiceNotes.Result) -> Void) {
+        let request = UUID()
+        noteRequest = request
+        let folder = settings.string(forKey: "voiceNotesFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let device = settings.string(forKey: "voiceNotesDevice") ?? UUID().uuidString.lowercased()
+        settings.set(device, forKey: "voiceNotesDevice")
+        setReply(text == nil ? "Checking voice notes…" : "Saving voice note…")
+        Task {
+            let result = await VoiceNotes.update(folder: folder, device: device, adding: text)
+            guard noteRequest == request else { return }
+            noteRequest = nil
+            then(result)
+        }
+    }
+
+    private func speakVoiceNotes(query: String, hindi: Bool) {
+        withVoiceNotes { result in
+            let matches = result.notes.filter { DeskCommand.noteMatches($0, query: query) }
+            let preview = matches.prefix(2).map { String($0.prefix(500)) }.joined(separator: "। ")
+            let message = preview.isEmpty ? (hindi ? "कोई मिलता हुआ नोट नहीं मिला।" : "I couldn’t find a matching note.") : preview
+            let offline = result.synced ? "" : (hindi ? "सिंक उपलब्ध नहीं है। " : "Sync is unavailable. ")
+            self.say(offline + message)
+        }
     }
 }
 
@@ -1318,6 +1361,8 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Hey, bro, note kar lo: DevFest demo on Friday") == .remember("DevFest demo on Friday"))
             precondition(DeskCommand.parse("Search my notes for DevFest registration?") == .findNotes("DevFest registration"))
             precondition(DeskCommand.parse("नोट ढूँढो: पंजीकरण।") == .findNotes("पंजीकरण"))
+            precondition(DeskCommand.parse("Hey, bro, read my notes about DevFest") == .readNotes("DevFest"))
+            precondition(DeskCommand.parse("Note padho DevFest") == .readNotes("DevFest"))
             precondition(DeskCommand.parse("मेरे नोट दिखाओ।") == .findNotes(""))
             precondition(DeskCommand.parse("Search for DevFest") == .web("DevFest"))
             precondition(DeskCommand.noteMatches("DevFest: confirm registration", query: "REGISTRATION devfest"))
@@ -1341,6 +1386,23 @@ enum DeskAssistantApp {
                 let updated = try! DeskPlan.read(file)
                 precondition(updated.sessions?.count == 2)
                 precondition(updated.progress(now: when, calendar: utc, weekly: false).contains("83 percent"))
+                let notesFolder = directory.appendingPathComponent("shared", isDirectory: true)
+                try! FileManager.default.createDirectory(at: notesFolder, withIntermediateDirectories: true)
+                let phoneFile = notesFolder.appendingPathComponent("opportunity-desk-notes-00000000-0000-0000-0000-000000000001.json")
+                let device = "00000000-0000-0000-0000-000000000002"
+                let local = directory.appendingPathComponent("voice-notes.json")
+                try! Data(#"["A legacy Mac note"]"#.utf8).write(to: local)
+                let fixture = #"[{"id":"00000000-0000-0000-0000-000000000003","text":"DevFest is Friday","updatedAt":42}]"#
+                try! Data(fixture.utf8).write(to: phoneFile)
+                let result = VoiceNotes.load(directory: directory, folder: notesFolder, device: device, adding: "New Mac note")
+                precondition(result.saved && result.synced && result.notes == ["New Mac note", "DevFest is Friday", "A legacy Mac note"])
+                let macFile = notesFolder.appendingPathComponent("opportunity-desk-notes-" + device + ".json")
+                precondition(try! JSONDecoder().decode([VoiceNote].self, from: Data(contentsOf: macFile)).count == 2)
+                precondition(try! String(contentsOf: phoneFile, encoding: .utf8) == fixture)
+                let tombstone = #"[{"id":"00000000-0000-0000-0000-000000000003","text":"","updatedAt":43,"deleted":true}]"#
+                try! Data(tombstone.utf8).write(to: phoneFile)
+                let afterDelete = VoiceNotes.load(directory: directory, folder: notesFolder, device: device, adding: nil)
+                precondition(afterDelete.synced && afterDelete.notes == ["New Mac note", "A legacy Mac note"])
             }
             print("Mac commands, voice matching, and shared focus log checks passed.")
             return

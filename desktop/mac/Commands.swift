@@ -3,7 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
-    case openApp(String), folder(String), web(String), remember(String), findNotes(String), timer(Int), shortcut(String), unknown
+    case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
     private static func withoutGreeting(_ words: String) -> String {
         words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +37,7 @@ enum DeskCommand: Equatable {
     }
 
     static func hindiNote(_ words: String) -> Bool {
-        withoutGreeting(words).range(of: #"(?i)^(?:नोट |मेरे नोट |note (?:kar lo|dhundo|dhoondo)|mere notes dikhao)"#,
+        withoutGreeting(words).range(of: #"(?i)^(?:नोट |मेरे नोट |note (?:kar lo|dhundo|dhoondo|padho)|mere notes dikhao)"#,
                                     options: .regularExpression) != nil
     }
 
@@ -105,6 +105,12 @@ enum DeskCommand: Equatable {
         if let range = text.range(of: notePrefix, options: .regularExpression) {
             let note = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !note.isEmpty { return .remember(note) }
+        }
+        let readPrefix = #"(?i)^(?:read (?:my )?notes (?:about|for)|नोट पढ़ो|note padho)(?:\s*[:;,]\s*|\s+)"#
+        if let range = text.range(of: readPrefix, options: .regularExpression) {
+            let query = String(text[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: ".!?।")
+                .union(.whitespacesAndNewlines))
+            if !query.isEmpty { return .readNotes(query) }
         }
         let searchPrefix = #"(?i)^(?:find (?:my )?notes (?:about|for)|search (?:my )?notes for|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:\s*[:;,]\s*|\s+|(?=[.!?।]*$))"#
         if let range = text.range(of: searchPrefix, options: .regularExpression) {
