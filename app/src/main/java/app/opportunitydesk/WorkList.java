@@ -21,6 +21,36 @@ final class WorkList {
             .matches("show (?:my )?(?:tasks|work list)|मेरे काम दिखाओ|मेरी लिस्ट दिखाओ|मेरी लिस्ट खोलो|meri list (?:dikhao|kholo)|mere kaam dikhao");
     }
 
+    private static final Pattern PLAN_PREFIX = Pattern.compile(
+        "(?is)^(?:plan this|turn this into a plan|ये प्लान बना दो|ye plan bana do)(?:\\s*[:;,।-]\\s*|\\s+)");
+
+    static String planDraft(String text) {
+        return planDraft(text, false);
+    }
+
+    static String planDraft(String text, boolean continuing) {
+        var prefix = PLAN_PREFIX.matcher(AssistantCommand.withoutGreeting(text));
+        if (!prefix.find() && !continuing) return "";
+        return Arrays.stream(prefix.replaceFirst("").split(
+            "(?i)[\\n;।]+|(?<=[.!?])\\s+(?:(?:and then|then|after that|aur phir|phir)\\s+)?|[, ]+\\b(?:and then|then|after that|aur phir|phir)\\s+|\\s+(?:और फिर|फिर)\\s+"))
+            .map(line -> line.trim().replaceFirst("^[, .!?:]+|[.!?।]+$", ""))
+            .filter(line -> !line.isEmpty()).limit(30).collect(Collectors.joining("\n"));
+    }
+
+    static boolean startPlan(String text) {
+        return AssistantCommand.normalized(text).replaceFirst("।$", "").matches(
+            "plan this|turn this into a plan|ये प्लान बना दो|ye plan bana do");
+    }
+
+    static java.util.List<String> lines(String text) {
+        return Arrays.stream(text.split("\\R")).map(String::trim).filter(line -> !line.isEmpty())
+            .distinct().collect(Collectors.toList());
+    }
+
+    static String itemId(String task) {
+        return java.util.UUID.nameUUIDFromBytes(("work-list:" + task).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
     static String draft(String text) {
         String request = AssistantCommand.withoutGreeting(text);
         var suffix = ADD_SUFFIX.matcher(request);

@@ -74,6 +74,21 @@ public final class PlannerSmoke {
         check(AssistantCommand.noteQuery("Search for DevFest") == null, "browser search is a different command");
         check(AssistantCommand.noteMatches("DevFest: confirm registration", "REGISTRATION devfest")
             && !AssistantCommand.noteMatches("DevFest: write the pitch", "devfest registration"), "all note search terms match");
+        check(WorkList.planDraft("Hey, bro, plan this: build a demo, then apply for internships. Then make one contribution.")
+            .equals("build a demo\napply for internships\nmake one contribution"), "spoken plan drafts preserve the action order");
+        check(WorkList.startPlan("Plan this.") && WorkList.planDraft("Build a demo; apply for internships", true)
+            .equals("Build a demo\napply for internships"), "follow-up dictation becomes a plan draft");
+        check(Workload.command("Hey, bro, manage my work"), "spoken workload command");
+        var tasks = List.of(new Workload.Item(requests.get(2), true, false, false),
+            new Workload.Item(requests.get(1), false, false, false), new Workload.Item(requests.get(0), false, false, false));
+        var queue = Workload.plan(now, tasks, busy, Planner.Hours.DEFAULT);
+        check(queue.get(0).item().request().id().equals("first") && queue.get(0).start().equals(start)
+            && queue.get(1).status() == Workload.Status.NO_SLOT && queue.get(2).start().equals(start.plusMinutes(30)),
+            "workload prioritizes cutoffs and carries overflow without double-booking");
+        var tracked = new Workload.Item(requests.get(0), false, false, true);
+        var noCalendar = Workload.plan(now, List.of(tracked, tasks.get(0)), null, Planner.Hours.DEFAULT);
+        check(noCalendar.get(0).status() == Workload.Status.ALREADY_TRACKED
+            && noCalendar.get(1).status() == Workload.Status.UNCHECKED, "tracked work is not rescheduled and missing calendar is explicit");
         check(AssistantCommand.savePrevious("Save that."), "save previous answer");
         check(AssistantCommand.noteText("I think I might remember this").isEmpty(), "casual speech is not a note");
         check(AssistantCommand.research("Research the hackathon eligibility"), "explicit research");

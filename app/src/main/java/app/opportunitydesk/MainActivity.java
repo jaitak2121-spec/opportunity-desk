@@ -390,6 +390,7 @@ public final class MainActivity extends Activity {
         var shortcuts = actionRow(planning);
         addCompactAction(shortcuts, "Plan my day", DeskIcon.Glyph.TODAY, this::showDailyPlan);
         addCompactAction(shortcuts, "Next 7 days", DeskIcon.Glyph.WEEK, this::showWeek);
+        addCompactAction(planning, "Workload manager", DeskIcon.Glyph.GOALS, this::showWorkload);
         addCompactAction(planning, "Deadline rescue", DeskIcon.Glyph.CLOCK, this::chooseDeadlineRescue);
         addCompactAction(planning, "Work list", DeskIcon.Glyph.SAVED, () -> showWorkList("", false));
         addCompactAction(planning, "Scan image", DeskIcon.Glyph.SCAN, this::pickScanLanguage);
@@ -1408,8 +1409,12 @@ public final class MainActivity extends Activity {
     }
 
     private Instant cutoff(JSONObject entry) {
-        var next = Deadlines.next(entry, ZonedDateTime.now());
-        if (next == null) return Deadlines.all(entry).isEmpty() ? null : Instant.now();
+        return cutoff(entry, ZonedDateTime.now());
+    }
+
+    private Instant cutoff(JSONObject entry, ZonedDateTime now) {
+        var next = Deadlines.next(entry, now);
+        if (next == null) return Deadlines.all(entry).isEmpty() ? null : now.toInstant();
         return next.time() == null ? next.day().atStartOfDay(next.zone()).toInstant() : next.at().toInstant();
     }
 
@@ -1482,6 +1487,121 @@ public final class MainActivity extends Activity {
         return weeklyRequests(now, selectedWeeklyGoal()).stream().map(request -> new Planner.Request(
             request.id(), request.title(), Planner.fit(request.step(), request.step().minutes(), energy),
             request.cutoff())).collect(java.util.stream.Collectors.toList());
+    }
+
+    private Workload.Item workloadItem(JSONObject row, Planner.Step step, Instant deadline, boolean goal, boolean work, ZonedDateTime now) {
+        String id = row.optString("id");
+        boolean tracked = focus.stream().anyMatch(block -> block.optLong("doneAt") == 0
+            && block.optLong("end") > now.toInstant().toEpochMilli() && id.equals(block.optString("itemId"))
+            && (step.label().equals(block.optString("step"))
+                || ("Start with a rough pass: " + step.label()).equals(block.optString("step"))));
+        return new Workload.Item(new Planner.Request(id, row.optString("title"), step, deadline), goal, work, tracked);
+    }
+
+    private List<String> workTasks() {
+        return WorkList.lines(getPreferences(MODE_PRIVATE).getString("workList", ""));
+    }
+
+    private List<String> allWorkTasks() {
+        var tasks = new java.util.LinkedHashSet<>(workTasks());
+        tasks.addAll(WorkList.lines(getPreferences(MODE_PRIVATE).getString("macWorkList", "")));
+        return new ArrayList<>(tasks);
+    }
+
+    private JSONObject workTask(String title) {
+        var row = new JSONObject();
+        put(row, "id", WorkList.itemId(title));
+        put(row, "title", title);
+        put(row, "type", "Work list");
+        return row;
+    }
+
+    private void showWorkload() {
+        var now = ZonedDateTime.now();
+        var items = new ArrayList<Workload.Item>();
+        var sources = new java.util.HashMap<String, JSONObject>();
+        var considering = new ArrayList<JSONObject>();
+        for (var item : activeOpportunities()) {
+            if (item.optString("state").equals("Considering")) {
+                considering.add(item);
+            } else if (completed(item) < Planner.steps(item.optString("type")).size()) {
+                items.add(workloadItem(item, nextStep(item), cutoff(item, now), false, false, now));
+                sources.put(item.optString("id"), item);
+            }
+        }
+        for (var goal : goals) {
+            if (goal.optBoolean("done") || goal.optString("week").trim().isEmpty()) continue;
+            items.add(workloadItem(goal, goalStep(goal), null, true, false, now));
+            sources.put(goal.optString("id"), goal);
+        }
+        for (String title : allWorkTasks()) {
+            var item = workTask(title);
+            items.add(workloadItem(item, new Planner.Step("Work on this task", 25), null, false, true, now));
+            sources.put(item.optString("id"), item);
+        }
+        var content = dialogBody();
+        var dialog = new AlertDialog.Builder(this).setTitle("Workload manager").setView(scroll(content))
+            .setNegativeButton("Close", null).create();
+        var checkIn = todayCheckIn();
+        addButton(content, checkIn == null ? "Mood and energy check-in" : "Energy today · " + energyToday() + "/5",
+            false, () -> { dialog.dismiss(); tab = 3; render(); });
+        if (items.isEmpty() && considering.isEmpty()) {
+            addText(content, "Commit to an opportunity, add a weekly goal, or talk through a plan to get started.", 16, MUTED, false);
+        }
+        var busy = readCalendar(now);
+        if (busy == null && !items.isEmpty()) {
+            addText(content, "Calendar availability is unknown. You can still review priorities and start a timer.", 15, MUTED, false);
+            if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                addButton(content, "Check my calendar", true, () -> {
+                    dialog.dismiss();
+                    afterCalendarPermission = this::showWorkload;
+                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 1);
+                });
+            }
+        }
+        var entries = Workload.plan(now, items, busy, planningHours());
+        var next = entries.stream().filter(entry -> entry.status() == Workload.Status.TODAY || entry.status() == Workload.Status.UNCHECKED)
+            .findFirst().orElse(null);
+        for (var entry : entries) {
+            var item = entry.item();
+            var request = item.request();
+            var source = sources.get(request.id());
+            var row = card(content, entry == next ? TINT : Color.WHITE);
+            if (entry == next) addText(row, "Start here", 14, ACCENT, true);
+            addText(row, request.title(), 19, INK, true);
+            addText(row, request.step().label() + " · " + request.step().minutes() + " min", 16, INK, false);
+            if (!item.work() && !item.goal()) addText(row, deadlineLabel(source), 15, MUTED, false);
+            addText(row, switch (entry.status()) {
+                case TODAY, THIS_WEEK -> "Suggested slot · " + formatSlot(entry.start());
+                case NO_SLOT -> "No slot fits in the next 7 days before the cutoff.";
+                case ALREADY_TRACKED -> "Already in tracked focus blocks.";
+                case UNCHECKED -> "Time pending calendar check.";
+            }, 15, MUTED, false);
+            if (entry.start() != null) addButton(row, "Review focus block", false, () -> {
+                dialog.dismiss();
+                showFocusDraft(new FocusDraft(request, entry.start(), ""), this::showWorkload);
+            });
+            if (entry.status() == Workload.Status.ALREADY_TRACKED) {
+                addButton(row, "Open tracked blocks", false, () -> { dialog.dismiss(); showFocusBlocks(); });
+            } else if (request.cutoff() == null || request.cutoff().isAfter(now.toInstant())) {
+                addButton(row, "Start focus timer", entry == next, () -> {
+                    dialog.dismiss();
+                    startSession(source, request.step(), Planner.fit(request.step(), freeMinutes, energyToday()), item.goal());
+                });
+            }
+            if (!item.work()) addButton(row, item.goal() ? "Open goal" : "Open checklist", false, () -> {
+                dialog.dismiss();
+                if (item.goal()) goalForm(source); else opportunityDetails(source);
+            });
+        }
+        if (!considering.isEmpty()) section(content, "Decide whether to commit");
+        for (var item : considering) {
+            var row = card(content, Color.WHITE);
+            addText(row, item.optString("title"), 17, INK, true);
+            addText(row, deadlineLabel(item), 15, MUTED, false);
+            addButton(row, "Review opportunity", false, () -> { dialog.dismiss(); opportunityDetails(item); });
+        }
+        dialog.show();
     }
 
     private void showDailyPlan() {
@@ -1986,6 +2106,14 @@ public final class MainActivity extends Activity {
     }
 
     private void addFocusTimer(LinearLayout card, AlertDialog dialog, JSONObject row, Planner.Request request) {
+        var task = allWorkTasks().stream().filter(name -> WorkList.itemId(name).equals(request.id())).findFirst().orElse(null);
+        if (task != null) {
+            addButton(card, "Start focus timer", true, () -> {
+                dialog.dismiss();
+                startSession(workTask(task), new Planner.Step("Work on this task", 25), request.step(), false, row.optString("id"));
+            });
+            return;
+        }
         var opportunity = activeOpportunities().stream().filter(item -> item.optString("id").equals(request.id())
             && completed(item) < Planner.steps(item.optString("type")).size()).findFirst().orElse(null);
         var goal = goals.stream().filter(item -> item.optString("id").equals(request.id()) && !item.optBoolean("done"))
@@ -2046,7 +2174,7 @@ public final class MainActivity extends Activity {
     private void showHandoff() {
         LinearLayout content = dialogBody();
         addText(content, "Export to a folder both devices can open. On Mac, choose Connect phone and select the same file.", 16, INK, false);
-        addText(content, "Handoffs carry opportunities, goals, tracked focus blocks, targets, and session history. Imports merge newer edits by item.", 15, MUTED, false);
+        addText(content, "Handoffs carry your work list, opportunities, goals, tracked focus blocks, targets, and session history. Imports merge newer edits by item.", 15, MUTED, false);
         var mood = new android.widget.CheckBox(this);
         mood.setText(R.string.include_mood);
         content.addView(mood);
@@ -2099,11 +2227,12 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
             });
         }
+        addButton(content, "Control laptop from phone", false, () -> { dialog.dismiss(); showRemoteLaptop(); });
         dialog.show();
     }
 
     private void forgetLinkedPlan(String linked) {
-        getPreferences(MODE_PRIVATE).edit().remove("linkedPlan").apply();
+        getPreferences(MODE_PRIVATE).edit().remove("linkedPlan").remove("macWorkList").apply();
         if (!linked.isEmpty()) {
             try {
                 var uri = Uri.parse(linked);
@@ -2164,7 +2293,7 @@ public final class MainActivity extends Activity {
         boolean includeMood = handoffMood;
         handoffMood = false;
         if (request == 11 || request == 15) {
-            byte[] snapshot = Handoff.snapshot(opportunities, goals, sessions, checkIns, targets, focus, includeMood)
+            byte[] snapshot = handoffSnapshot(includeMood, null)
                 .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             new Thread(() -> {
                 try {
@@ -2230,7 +2359,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     applyHandoff(current, includeMood);
-                    var updated = Handoff.snapshot(opportunities, goals, sessions, checkIns, targets, focus, includeMood);
+                    var updated = handoffSnapshot(includeMood, current.optJSONObject("workLists"));
                     if (!includeMood && current.optJSONArray("checkIns") != null) put(updated, "checkIns", current.optJSONArray("checkIns"));
                     writeLinkedPlan(uri, current.toString(), updated.toString());
                 });
@@ -2280,6 +2409,15 @@ public final class MainActivity extends Activity {
 
     private void handoffMessage(String message) {
         runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    }
+
+    private JSONObject handoffSnapshot(boolean includeMood, JSONObject sharedLists) {
+        var snapshot = Handoff.snapshot(opportunities, goals, sessions, checkIns, targets, focus, includeMood);
+        var lists = new JSONObject();
+        if (sharedLists != null && sharedLists.has("mac")) put(lists, "mac", sharedLists.optString("mac"));
+        put(lists, "android", getPreferences(MODE_PRIVATE).getString("workList", ""));
+        put(snapshot, "workLists", lists);
+        return snapshot;
     }
 
     private record AssistantReply(String answer, String actionLabel, Runnable action) {}
@@ -2538,6 +2676,7 @@ public final class MainActivity extends Activity {
         boolean useSystem;
         boolean handsFree;
         boolean researching;
+        boolean capturingPlan;
         String lastText = "";
         String lastWeb = "";
         String lastWebQuestion = "";
@@ -2584,6 +2723,7 @@ public final class MainActivity extends Activity {
 
         void stopHandsFree(String message) {
             handsFree = false;
+            capturingPlan = false;
             handsFreeButton.setText(R.string.start_hands_free);
             reset(message);
         }
@@ -2714,6 +2854,29 @@ public final class MainActivity extends Activity {
             }
             if (prompt.length() > 6000) {
                 failed("Please shorten this request.");
+                return;
+            }
+            boolean followingPlan = capturingPlan;
+            capturingPlan = false;
+            if (!followingPlan && Workload.command(prompt)) {
+                pendingFocusStart = null;
+                turn(new AssistantReply("Open your workload to review what fits and pick one task to focus on.",
+                    "Open workload manager", MainActivity.this::showWorkload), spoken);
+                return;
+            }
+            if (!followingPlan && WorkList.startPlan(prompt)) {
+                capturingPlan = true;
+                pendingFocusStart = null;
+                turn(new AssistantReply(handsFree ? "Tell me your plan. I’ll show it for review."
+                    : "Tap Speak and tell me your plan. I’ll show it for review.", null, null), spoken);
+                return;
+            }
+            String planDraft = AssistantCommand.normalized(prompt).matches("cancel|never mind") ? ""
+                : WorkList.planDraft(prompt, followingPlan);
+            if (!planDraft.isEmpty()) {
+                pendingFocusStart = null;
+                turn(new AssistantReply("Review the plan draft. Saved tasks will appear in your workload.",
+                    "Review plan draft", () -> showWorkList(planDraft, WorkList.hindi(prompt), false, true)), spoken);
                 return;
             }
             String tasks = WorkList.draft(prompt);
@@ -3131,6 +3294,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showWorkList(String draft, boolean hindi, boolean scanned) {
+        showWorkList(draft, hindi, scanned, false);
+    }
+
+    private void showWorkList(String draft, boolean hindi, boolean scanned, boolean plan) {
         var preferences = getPreferences(MODE_PRIVATE);
         var form = dialogBody();
         if (scanned) addText(form, "Keep the lines you want to add to your work list.", 15, MUTED, false);
@@ -3138,7 +3305,7 @@ public final class MainActivity extends Activity {
         var input = field(form, hindi ? "हर पंक्ति में एक काम" : "One task per line", draft.isEmpty() ? saved : draft);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(4);
-        var dialog = formDialog(scanned ? "Review scanned text" : draft.isEmpty() ? "Work list" : "Review new tasks", form);
+        var dialog = formDialog(plan ? "Review plan draft" : scanned ? "Review scanned text" : draft.isEmpty() ? "Work list" : "Review new tasks", form);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String edited = value(input);
             if (!draft.isEmpty() && edited.isEmpty()) return;
@@ -3152,7 +3319,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             if (!draft.isEmpty()) {
                 if (hindi) voice.speak("काम आपकी सूची में जोड़ दिए हैं।");
-                showWorkList("", hindi);
+                if (plan) showWorkload(); else showWorkList("", hindi);
             }
         });
     }
@@ -3595,6 +3762,8 @@ public final class MainActivity extends Activity {
     }
 
     private void applyHandoff(JSONObject file, boolean includeMood) {
+        var lists = file.optJSONObject("workLists");
+        getPreferences(MODE_PRIVATE).edit().putString("macWorkList", lists == null ? "" : lists.optString("mac")).apply();
         mergeRows(opportunities, file.optJSONArray("opportunities"), "id");
         mergeRows(goals, file.optJSONArray("goals"), "id");
         mergeRows(sessions, file.optJSONArray("sessions"), "id");
@@ -3708,6 +3877,7 @@ public final class MainActivity extends Activity {
 
     private void finishSession(JSONObject session) {
         boolean goal = session.optBoolean("goal");
+        boolean work = "Work list".equals(session.optString("type"));
         JSONObject item = (goal ? goals : opportunities).stream()
             .filter(row -> session.optString("itemId").equals(row.optString("id"))).findFirst().orElse(null);
         boolean same = item != null && (goal ? !item.optBoolean("done") && goalStep(item).label().equals(session.optString("step"))
@@ -3717,7 +3887,9 @@ public final class MainActivity extends Activity {
             .setMessage("Save your time. If you finished the whole step, you can mark it done.")
             .setPositiveButton("Save time", (d, which) -> recordSession(session, null))
             .setNegativeButton("Cancel", null);
-        if (same) dialog.setNeutralButton("Save and mark done", (d, which) -> recordSession(session, item));
+        if (same || work && workTasks().contains(session.optString("title"))) {
+            dialog.setNeutralButton("Save and mark done", (d, which) -> recordSession(session, work ? workTask(session.optString("title")) : item));
+        }
         dialog.show();
     }
 
@@ -3733,7 +3905,12 @@ public final class MainActivity extends Activity {
             .putString("sessions", new JSONArray(sessions).toString());
         if (item != null) {
             DeskData.touch(item);
-            if (session.optBoolean("goal")) {
+            if ("Work list".equals(session.optString("type"))) {
+                String list = getPreferences(MODE_PRIVATE).getString("workList", "");
+                storage.putString("workList", java.util.Arrays.stream(list.split("\\R", -1))
+                    .filter(line -> !line.trim().equals(item.optString("title")))
+                    .collect(java.util.stream.Collectors.joining("\n")));
+            } else if (session.optBoolean("goal")) {
                 put(item, "done", true);
                 put(item, "completedAt", ended);
                 storage.putString("goals", new JSONArray(goals).toString());

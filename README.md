@@ -10,6 +10,10 @@ A native Android planner for finding time to pursue hackathons, internships, sch
 
 ## Use it
 
+- Open **Workload manager** under **Today → Planning** on Android or in the Mac sidebar. Say **“Manage my work”** to ask for it. Android groups committed opportunities, active weekly goals, and work-list tasks, then suggests non-overlapping next actions around your calendar and tracked blocks. Considering opportunities stay available for a decision. On Mac the manager shows priorities from the attached phone plan plus the Mac work list. Say **“Start my next task”**, then **“Confirm focus”** to run a focus timer on Mac.
+- Say **“Plan this: build a small demo, then apply for internships.”** You can also say **“Plan this”** and dictate on the next turn. Review the draft and save one action per line to add it to your workload. On Mac, press **Control–Option–Command–P** while Desk Assistant is running, click **Plan from screen**, or ask **“Plan from screen.”** Drag over the text to read it on-device and review it before saving. macOS may request screen capture permission.
+- Link the same private handoff file under **Connect phone / laptop** on Android and **Connect phone** on Mac. On Android, **Update linked plan** shares your planner and Android work list. On Mac, **Save and share** in a plan draft or **Share Mac work list** under **Connect phone** writes the Mac list alongside it. On Android, **Refresh linked plan** brings the Mac tasks into **Workload manager**. Each device keeps its own work list editable there.
+
 - Choose **Scan image** under **Today → Planning** on Android or in the Mac sidebar. Pick a photo or screenshot, review the recognized text, and save the lines you want in **Work list**. Android has English and Hindi text scanning. Mac uses the text-recognition languages available through Apple Vision. The image is processed on your device.
 - For casual Hindi on Android and Mac, try **“आज क्या करना है?”**, **“हफ़्ते का प्लान बताओ”**, or **“फोकस शुरू करो”**. The assistant replies in Hindi for those requests. The work list also accepts typed Hinglish such as **“Report bhejni hai aur bag pack karna hai, yeh list mein daal do.”** Review the draft before saving. Spoken Hindi and Hinglish still depend on what the device’s speech recognizer understands.
 - In **Desk settings → Voice setup** on Android, enter your preferred name and choose **Enroll my voice**. Record three samples to turn on local speaker matching for English. The app saves voice embeddings on the phone and discards the audio. Select **हिन्दी (भारत)** and confirm phone speech to use Hindi on Android. This pauses owner matching and keeps your enrollment saved for English. Typed input remains available. Voice matching can accept recordings and should not be used as device authentication.
@@ -78,6 +82,7 @@ Run `install-voice-matching.command` from the Mac download. It requires Python 3
 2. In the macOS **Shortcuts** app, create a shortcut named **Listen with Desk Assistant** with one **Open URLs** action pointing to `opportunitydesk-mac://listen`. Run it once to test the app opens.
 3. In **System Settings → Accessibility → Vocal Shortcuts**, choose that shortcut as the action and train the phrase **“Hey, bro”** when macOS prompts you. Desk Assistant responds **“I’m here”** or **“हाँ, बोलो”** in Hindi after checking microphone permission. Wait for **Listening**, then give the command. Apple handles wake-phrase training on device. [Apple’s Vocal Shortcuts guide](https://support.apple.com/en-mt/guide/mac-help/mchlf4548bb6/27/mac/27)
 4. For clicking controls, scrolling, and dictating into other apps, use [macOS Voice Control](https://support.apple.com/en-gb/guide/mac-help/mh40719/27/mac/27). Say **“Show numbers”** when you need to click something by voice.
+   Say **“Open Voice Control settings”** in Desk Assistant to open Accessibility settings.
 
 The ZIP is locally signed and has no Apple Developer ID notarization. If macOS blocks the downloaded copy, build it locally from this repository with Apple’s command-line tools: `sh desktop/mac/build-assistant.command`. The script prints the path to the locally built app.
 
@@ -85,7 +90,7 @@ The ZIP is locally signed and has no Apple Developer ID notarization. If macOS b
 
 1. Install [RustDesk](https://github.com/rustdesk/rustdesk/releases/latest) on the laptop and your phone. The desktop companion's **Remote access setup** button opens the setup guide.
 2. Open RustDesk on your laptop. Follow the [macOS setup guide](https://rustdesk.com/docs/en/client/mac/) if you need to grant screen recording and keyboard or mouse access.
-3. On Android, open **Desk settings → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also ask Desk Assistant “Connect to my laptop.”
+3. On Android, open **Desk settings → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also open **Connect phone / laptop → Control laptop from phone** or ask Desk Assistant “Connect to my laptop.”
 4. Approve the connection or authenticate in RustDesk. Opportunity Desk only stores the laptop ID locally. RustDesk handles authentication and the remote session.
 
 ## Web research setup

@@ -49,6 +49,15 @@ final class Handoff {
         if (!"opportunity-desk".equals(file.optString("format")) || file.optInt("version") != 1) {
             throw new IOException("Choose a version 1 Opportunity Desk handoff file.");
         }
+        if (file.has("workLists")) {
+            var lists = file.optJSONObject("workLists");
+            if (lists == null) throw new IOException("Malformed work lists.");
+            for (String device : new String[]{"android", "mac"}) {
+                if (lists.has(device) && (!(lists.opt(device) instanceof String) || lists.optString(device).length() > 20_000)) {
+                    throw new IOException("Invalid shared work list.");
+                }
+            }
+        }
         for (String key : new String[]{"opportunities", "goals", "sessions", "checkIns", "targets", "focus"}) {
             JSONArray rows = file.optJSONArray(key);
             if (rows == null && file.has(key)) throw new IOException("Malformed " + key + " data.");

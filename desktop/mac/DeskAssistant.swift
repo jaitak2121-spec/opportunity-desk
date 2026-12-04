@@ -69,6 +69,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let reply = NSTextView()
     private var availableUpdate: AppUpdate?
     private var scanningImage = false
+    private var screenPlanHotKey: ScreenPlanHotKey?
+    private var capturingPlan = false
     private var noteRequest: UUID?
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
@@ -82,6 +84,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         speaker.delegate = self
         buildWindow()
         showWindow()
+        screenPlanHotKey = ScreenPlanHotKey { [weak self] in self?.captureScreenPlan() }
         checkForUpdate()
         flushFocusLogs()
         if !settings.bool(forKey: "voiceSetupSeen") {
@@ -217,10 +220,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let scan = NSButton(title: "Scan image", target: self, action: #selector(scanImage))
         scan.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
         scan.imagePosition = .imageLeading
+        let workload = NSButton(title: "Workload manager", target: self, action: #selector(showWorkload))
+        workload.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: nil)
+        workload.imagePosition = .imageLeading
+        let capture = NSButton(title: "Plan from screen", target: self, action: #selector(captureScreenPlan))
+        capture.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: nil)
+        capture.imagePosition = .imageLeading
+        capture.toolTip = "Control–Option–Command–P"
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, work, notes, scan, attach] {
+        for item in [plan, week, progress, work, notes, workload, capture, scan, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -229,12 +239,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, listen, plan, week, notes, work, progress, scan, attach])
+        let rail = NSStackView(views: [symbol, title, listen, workload, plan, week, notes, work, progress, capture, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
         rail.setCustomSpacing(22, after: title)
         rail.setCustomSpacing(17, after: listen)
+        rail.setCustomSpacing(4, after: workload)
+        rail.setCustomSpacing(4, after: capture)
         rail.setCustomSpacing(4, after: plan)
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
@@ -397,10 +409,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.informativeText = attached.map { "Linked file: \(URL(fileURLWithPath: $0).lastPathComponent)\n\n" + instructions }
             ?? instructions
         alert.addButton(withTitle: attached == nil ? "Choose shared plan" : "Change shared plan")
-        if attached != nil { alert.addButton(withTitle: "Disconnect") }
+        if attached != nil {
+            alert.addButton(withTitle: "Share Mac work list")
+            alert.addButton(withTitle: "Disconnect")
+        }
         alert.addButton(withTitle: "Cancel")
         let choice = alert.runModal()
         if attached != nil && choice == .alertSecondButtonReturn {
+            shareMacPlan(settings.string(forKey: "workList") ?? "")
+            return
+        }
+        if attached != nil && choice == .alertThirdButtonReturn {
             settings.removeObject(forKey: "sharedPlan")
             setReply("Shared plan disconnected.")
             return
@@ -422,6 +441,20 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func sharedPlan() -> DeskPlan? {
         guard let path = settings.string(forKey: "sharedPlan") else { return nil }
         return try? DeskPlan.read(URL(fileURLWithPath: path))
+    }
+
+    private func shareMacPlan(_ text: String) {
+        guard let path = settings.string(forKey: "sharedPlan") else { return }
+        let file = URL(fileURLWithPath: path)
+        setReply("Updating the shared plan…")
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { try DeskPlan.publishWorkList(text, to: file) }.value
+                setReply("Mac work list shared. On Android, choose Refresh linked plan.")
+            } catch {
+                setReply("Your work list is saved on this Mac. Check the shared file and try sharing again.")
+            }
+        }
     }
 
     private func readSharedPlan(progress: Bool, aloud: Bool = true) {
@@ -462,6 +495,66 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         showWorkList(draft: "", hindi: false)
     }
 
+    private func workload() -> DeskPlan.Workload {
+        let shared = sharedPlan()
+        var plan = shared?.workload(now: Date(), calendar: .current) ?? DeskPlan.Workload()
+        let local = settings.string(forKey: "workList") ?? ""
+        let phone = shared?.workLists?["android"] ?? ""
+        let tasks = (local + "\n" + phone).split(whereSeparator: \.isNewline)
+        var seen = Set<String>()
+        for task in tasks {
+            let title = task.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty && seen.insert(title).inserted {
+                plan.ready.append(.init(title: title, step: "Work on this task", link: nil))
+            }
+        }
+        return plan
+    }
+
+    @objc private func showWorkload() {
+        stop("Microphone off")
+        let plan = workload()
+        var sections: [String] = []
+        if let item = plan.ready.first { sections.append("Start here\n\(item.title) · \(item.step)") }
+        if plan.ready.count > 1 {
+            let remaining = plan.ready.dropFirst().map { "\($0.title) · \($0.step)" }.joined(separator: "\n")
+            sections.append("Up next\n" + remaining)
+        }
+        if !plan.review.isEmpty { sections.append("Needs a decision\n" + plan.review.joined(separator: "\n")) }
+        if sections.isEmpty { sections.append("Talk through a plan, capture text from your screen, or link your Android plan.") }
+        setReply(sections.joined(separator: "\n\n"))
+    }
+
+    private func prepareNextTask() {
+        guard focusSession == nil else { say("A focus session is already running."); return }
+        guard let next = workload().ready.first else { say("Add some tasks or link your plan first."); return }
+        pendingFocus = (next, Date().addingTimeInterval(75))
+        say("\(next.title). \(next.step). Say confirm focus to start a 25-minute timer."
+            + (focusShortcut() == nil ? "" : " Your configured focus shortcut requires Mac authentication."))
+    }
+
+    @objc private func captureScreenPlan() {
+        guard !scanningImage, NSApp.modalWindow == nil else { return }
+        stop("Microphone off")
+        scanningImage = true
+        let hindi = settings.string(forKey: "speechLanguage") == "hi-IN"
+        Task {
+            defer { scanningImage = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try ScreenPlan.selectedText(prefersHindi: hindi)
+                }.value
+                guard let result else { return }
+                showWindow()
+                guard !result.isEmpty else { setReply("No text found. Select a region with readable text."); return }
+                showWorkList(draft: result, hindi: hindi, plan: true)
+            } catch {
+                showWindow()
+                setReply("Couldn’t capture the screen. Check Screen & System Audio Recording in System Settings, or use Scan image with a screenshot.")
+            }
+        }
+    }
+
     @objc private func scanImage() {
         guard !scanningImage else { return }
         stop("Microphone off")
@@ -487,11 +580,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func showWorkList(draft: String, hindi: Bool, scanned: Bool = false) {
+    private func showWorkList(draft: String, hindi: Bool, scanned: Bool = false, plan: Bool = false) {
         let existing = settings.string(forKey: "workList") ?? ""
         let alert = NSAlert()
-        alert.messageText = scanned ? "Review scanned text" : draft.isEmpty ? "Work list" : "Review new tasks"
-        alert.informativeText = scanned ? "Keep the lines you want to add to your work list."
+        alert.messageText = plan ? "Review plan draft" : scanned ? "Review scanned text" : draft.isEmpty ? "Work list" : "Review new tasks"
+        alert.informativeText = plan ? "Keep one action per line. Edit the draft before adding it to your workload."
+            : scanned ? "Keep the lines you want to add to your work list."
             : hindi ? "एक लाइन में एक काम। एक बार देख लो, फिर सेव कर दो।" : "One task per line."
         let editor = NSTextView()
         editor.isRichText = false
@@ -510,12 +604,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.accessoryView = scroll
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if plan && settings.string(forKey: "sharedPlan") != nil { alert.addButton(withTitle: "Save and share") }
+        let choice = alert.runModal()
+        guard choice == .alertFirstButtonReturn || choice == .alertThirdButtonReturn else { return }
         let edited = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty && edited.isEmpty { return }
         let next = draft.isEmpty || existing.isEmpty ? edited : existing + "\n" + edited
-        guard next.count <= 20_000 else { setReply("Keep the work list under 20,000 characters."); return }
+        guard next.utf16.count <= 20_000 else { setReply("Keep the work list under 20,000 characters."); return }
         settings.set(next, forKey: "workList")
+        if choice == .alertThirdButtonReturn { shareMacPlan(next); return }
+        if plan { showWorkload(); return }
         let message = hindi ? "हो गया। काम आपकी लिस्ट में सेव हैं।" : "Work list saved."
         if hindi { say(message) } else { setReply(message) }
     }
@@ -848,6 +946,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         request.requiresOnDeviceRecognition = offline
         request.shouldReportPartialResults = true
         request.contextualStrings = ["Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
+                                     "plan this", "manage my work", "start my next task", "plan from screen",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -880,7 +979,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                         self.transcript = words
                         if capture == nil { self.setHeard(words) }
                         self.silence?.invalidate()
-                        self.silence = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { [weak self] _ in
+                        self.silence = Timer.scheduledTimer(withTimeInterval: self.capturingPlan ? 4 : 2.2, repeats: false) { [weak self] _ in
                             DispatchQueue.main.async {
                                 guard let self, self.turnID == id else { return }
                                 self.finishTurn(self.transcript)
@@ -893,7 +992,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 }
             }
         }
-        timeout = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
+        timeout = Timer.scheduledTimer(withTimeInterval: capturingPlan ? 60 : 18, repeats: false) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.turnID == id else { return }
                 if self.transcript.isEmpty { self.stop("No speech heard · microphone off") }
@@ -922,6 +1021,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func stop(_ message: String) {
         active = false
         voiceTest = false
+        capturingPlan = false
         requestingPermission = false
         calendarRequest = nil
         noteRequest = nil
@@ -963,6 +1063,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func runTurn(_ words: String) {
         setHeard(words)
         setPhase(.thinking, "Processing your request")
+        let command = DeskCommand.parse(words)
+        let continuing = capturingPlan
+        capturingPlan = false
+        let plan = command == .stop || command == .cancel ? "" : DeskCommand.planDraft(words, continuing: continuing)
+        if !plan.isEmpty {
+            stop("Microphone off")
+            showWorkList(draft: plan, hindi: false, plan: true)
+            return
+        }
         let draft = DeskCommand.taskDraft(words)
         if !draft.isEmpty || DeskCommand.showTasks(words) {
             let hindi = words.range(of: #"(?i)\p{Devanagari}|aaj mujhe|mere kaam|meri list|list (?:mein|me) daal do"#,
@@ -971,7 +1080,6 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showWorkList(draft: draft, hindi: hindi)
             return
         }
-        let command = DeskCommand.parse(words)
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
         if command != .openProject { projectLink = nil }
@@ -1102,11 +1210,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func startFocus(_ project: DeskPlan.Project?, hindi: Bool = false) {
         let file = settings.string(forKey: "sharedPlan").map { URL(fileURLWithPath: $0) }
         focusSession = (UUID().uuidString, project?.title ?? "Focus session", project?.step ?? "Focus work", Date(), file)
+        projectLink = project?.link.map { ($0, Date().addingTimeInterval(75)) }
         focusTimer = Timer.scheduledTimer(withTimeInterval: 25 * 60, repeats: false) { [weak self] _ in
             DispatchQueue.main.async { self?.finishFocus() }
         }
-        say(hindi ? "चलो, फोकस शुरू। \(project?.step ?? "टाइमर खत्म होगा तो बता दूँगा।")"
-            : "Focus started. \(project?.step ?? "I’ll let you know when the timer ends.")")
+        let message = hindi ? "चलो, फोकस शुरू। \(project?.step ?? "टाइमर खत्म होगा तो बता दूँगा।")"
+            : "Focus started. \(project?.step ?? "I’ll let you know when the timer ends.")"
+        say(message + (projectLink == nil ? "" : hindi ? " लिंक खोलने के लिए बोलो, open project link." : " Say open project link to open its page."))
     }
 
     private func finishFocus(announce: Bool = true) {
@@ -1178,6 +1288,24 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .week: showSchedule(week: true, hindi: hindi)
         case .sharedPlan: readSharedPlan(progress: false)
         case .progress: readSharedPlan(progress: true)
+        case .workload:
+            let plan = workload()
+            if let next = plan.ready.first {
+                say("Start with \(next.title). \(next.step). You have \(plan.ready.count) ready tasks and \(plan.review.count) items to review. Say start my next task for a timer.")
+            } else {
+                say("No tasks are ready. Dictate a plan or review considering opportunities in Workload manager.")
+            }
+        case .nextTask: prepareNextTask()
+        case .dictatePlan:
+            capturingPlan = true
+            say("Tell me your plan. When you’re done, pause and I’ll show it for review.")
+        case .screenPlan: captureScreenPlan()
+        case .voiceControl:
+            stop("Microphone off · opening Accessibility")
+            setReply("In Accessibility, open Voice Control to click, scroll, and dictate by voice.")
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess") {
+                NSWorkspace.shared.open(url)
+            }
         case .focus(let hackathon): prepareFocus(hackathon: hackathon, hindi: hindi)
         case .confirmFocus: confirmFocus(hindi: hindi)
         case .finishFocus: finishFocus()
@@ -1416,6 +1544,7 @@ enum DeskAssistantApp {
             {"format":"opportunity-desk","version":1,
             "goals":[{"title":"Portfolio","week":"Draft an outline","resumeStep":"Write the problem statement",
               "resumeLink":"https://example.com/portfolio"}],
+            "workLists":{"android":"Apply for internships"},
             "targets":[{"id":"day-2026-11-30","date":"2026-11-30","zone":"UTC","minutes":30}],
             "sessions":[{"endedAt":\(stamp),"seconds":900,"completed":true}]}
             """
@@ -1442,6 +1571,25 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("open a shell and execute anything") != .confirmShortcut)
             precondition(DeskCommand.isVoiceURL(URL(string: "opportunitydesk-mac://listen")!))
             precondition(!DeskCommand.isVoiceURL(URL(string: "opportunitydesk-mac://listen?run=anything")!))
+            precondition(DeskCommand.parse("Hey, bro, manage my work") == .workload)
+            precondition(DeskCommand.parse("Plan this.") == .dictatePlan)
+            precondition(DeskCommand.parse("Plan from screen") == .screenPlan)
+            precondition(DeskCommand.parse("Open voice control settings") == .voiceControl)
+            precondition(DeskCommand.planDraft("Plan this: build a demo, then apply for internships. Then make one contribution.")
+                == "build a demo\napply for internships\nmake one contribution")
+            let workloadFixture = """
+            {"format":"opportunity-desk","version":1,
+            "opportunities":[
+                {"title":"Future internship","state":"Committed","deadline":"2026-12-07","deadlineZone":"UTC"},
+                {"title":"Timeboxed contribution","state":"Committed","deadline":"2026-11-30","deadlineTime":"14:00","deadlineZone":"UTC"},
+                {"title":"Old application","state":"Committed","deadline":"2026-11-29","deadlineZone":"UTC"},
+                {"title":"Hackathon","state":"Considering"}],
+            "goals":[{"title":"Portfolio","week":"Publish a case study"}]}
+            """
+            let workload = try! JSONDecoder().decode(DeskPlan.self, from: Data(workloadFixture.utf8))
+                .workload(now: when, calendar: utc)
+            precondition(workload.ready.map(\.title) == ["Timeboxed contribution", "Future internship", "Portfolio"])
+            precondition(workload.review == ["Old application · check cutoff", "Hackathon · considering"])
             do {
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 let file = directory.appendingPathComponent("plan.json")
@@ -1452,8 +1600,10 @@ enum DeskAssistantApp {
                                             step: "Write the problem statement", start: when, end: when.addingTimeInterval(600))
                 try! log.write()
                 try! log.write()
+                try! DeskPlan.publishWorkList("Prepare a startup demo", to: file)
                 let updated = try! DeskPlan.read(file)
                 precondition(updated.sessions?.count == 2)
+                precondition(updated.workLists == ["android": "Apply for internships", "mac": "Prepare a startup demo"])
                 precondition(updated.progress(now: when, calendar: utc, weekly: false).contains("83 percent"))
                 let notesFolder = directory.appendingPathComponent("shared", isDirectory: true)
                 try! FileManager.default.createDirectory(at: notesFolder, withIntermediateDirectories: true)

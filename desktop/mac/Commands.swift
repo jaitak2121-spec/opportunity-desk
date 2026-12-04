@@ -1,7 +1,7 @@
 import Foundation
 
 enum DeskCommand: Equatable {
-    case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, confirmShortcut, cancel
+    case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
@@ -63,6 +63,17 @@ enum DeskCommand: Equatable {
             }.filter { !$0.isEmpty }.prefix(30).joined(separator: "\n")
     }
 
+    static func planDraft(_ words: String, continuing: Bool = false) -> String {
+        var text = withoutGreeting(words)
+        let prefix = #"(?i)^(?:plan this|turn this into a plan|ये प्लान बना दो|ye plan bana do)(?:\s*[:;,।-]\s*|\s+)"#
+        if let range = text.range(of: prefix, options: .regularExpression) { text.removeSubrange(range) }
+        else if !continuing { return "" }
+        let separators = #"(?i)[\n;।]+|(?<=[.!?])\s+(?:(?:and then|then|after that|aur phir|phir)\s+)?|[, ]+\b(?:and then|then|after that|aur phir|phir)\s+|\s+(?:और फिर|फिर)\s+"#
+        return text.replacingOccurrences(of: separators, with: "\n", options: .regularExpression)
+            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",.!?:"))) }
+            .filter { !$0.isEmpty }.prefix(30).joined(separator: "\n")
+    }
+
     static func parse(_ input: String) -> Self {
         if let hindi = casualHindi(input) { return hindi }
         let text = withoutGreeting(input)
@@ -76,6 +87,11 @@ enum DeskCommand: Equatable {
         case "", "help", "what can you do", "show commands": return .help
         case "what time is it", "tell me the time", "time": return .time
         case "what is today", "what's the date", "what is the date", "date": return .date
+        case "manage my work", "show my workload", "what should i tackle next", "काम का प्लान दिखाओ", "kaam ka plan dikhao": return .workload
+        case "start my next task", "start next task": return .nextTask
+        case "plan this", "turn this into a plan", "ये प्लान बना दो", "ye plan bana do": return .dictatePlan
+        case "plan from screen", "capture my screen": return .screenPlan
+        case "open voice control settings", "show voice control settings": return .voiceControl
         case "start my day", "morning brief", "morning briefing": return .morning
         case "start focus", "start focus session", "start focus mode": return .focus(false)
         case "start hackathon mode": return .focus(true)

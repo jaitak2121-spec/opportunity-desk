@@ -6,8 +6,14 @@ struct DeskPlan: Decodable {
         let state: String?
         let type: String?
         let deadline: String?
+        let deadlineTime: String?
+        let deadlineZone: String?
         let submission: String?
+        let submissionTime: String?
+        let submissionZone: String?
         let event: String?
+        let eventTime: String?
+        let eventZone: String?
         let completed: Int?
         let link: String?
         let resumeStep: String?
@@ -57,6 +63,7 @@ struct DeskPlan: Decodable {
     let focus: [Focus]?
     let targets: [Target]?
     let checklists: [String: [String]]?
+    let workLists: [String: String]?
 
     static func read(_ url: URL) throws -> Self {
         let file = try FileHandle(forReadingFrom: url)
@@ -76,6 +83,55 @@ struct DeskPlan: Decodable {
         let title: String
         let step: String
         let link: URL?
+    }
+
+    struct Workload {
+        var ready: [Project] = []
+        var review: [String] = []
+    }
+
+    func workload(now: Date, calendar: Calendar) -> Workload {
+        var workload = Workload()
+        var candidates: [(project: Project, cutoff: Date?)] = []
+        for item in opportunities ?? [] {
+            guard item.state == "Committed" || item.state == "Considering" else { continue }
+            if item.state == "Considering" {
+                workload.review.append(item.title + " · considering")
+                continue
+            }
+            let dates = [(item.deadline, item.deadlineTime, item.deadlineZone),
+                         (item.submission, item.submissionTime, item.submissionZone),
+                         (item.event, item.eventTime, item.eventZone)]
+            let deadlines = dates.compactMap { day, time, zone -> Date? in
+                guard let day, !day.isEmpty else { return nil }
+                let parser = DateFormatter()
+                parser.calendar = Calendar(identifier: .gregorian)
+                parser.locale = Locale(identifier: "en_US_POSIX")
+                parser.timeZone = zone.flatMap(TimeZone.init(identifier:)) ?? calendar.timeZone
+                parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                let clock = (nonempty(time) ?? "00:00").split(separator: ":").prefix(2).joined(separator: ":")
+                return parser.date(from: day + "T" + clock + ":00")
+            }
+            let cutoff = deadlines.filter { $0 > now }.min()
+            if cutoff == nil && !deadlines.isEmpty {
+                workload.review.append(item.title + " · check cutoff")
+                continue
+            }
+            let checklist = checklists?[item.type ?? "Other"] ?? []
+            let index = item.completed ?? 0
+            if !checklist.isEmpty && index >= checklist.count { continue }
+            let next = nonempty(item.resumeStep) ?? (checklist.indices.contains(index) ? checklist[index] : "Review the prep checklist.")
+            candidates.append((Project(title: item.title, step: next,
+                                       link: projectLink(nonempty(item.resumeLink) ?? item.link)), cutoff))
+        }
+        workload.ready = candidates.sorted {
+            ($0.cutoff ?? .distantFuture) < ($1.cutoff ?? .distantFuture)
+        }.map(\.project)
+        workload.ready += (goals ?? []).filter { $0.done != true }.compactMap { goal in
+            guard let step = nonempty(goal.resumeStep) ?? nonempty(goal.week) else { return nil }
+            return Project(title: goal.title, step: step, link: projectLink(goal.resumeLink))
+        }
+        return workload
     }
 
     func project(named name: String, hackathon: Bool = false) -> Project? {
@@ -120,38 +176,59 @@ struct DeskPlan: Decodable {
         let end: Date
 
         func write() throws {
-            var coordinationError: NSError?
-            var writeError: Error?
-            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinationError) { url in
-                do { try append(at: url) } catch { writeError = error }
+            try DeskPlan.update(file) { snapshot in
+                guard snapshot["sessions"] == nil || snapshot["sessions"] is [[String: Any]] else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                var rows = snapshot["sessions"] as? [[String: Any]] ?? []
+                guard !rows.contains(where: { $0["id"] as? String == id }) else { return false }
+                let stamp = Int64(end.timeIntervalSince1970 * 1000)
+                rows.append(["id": id, "title": title, "step": step, "startedAt": Int64(start.timeIntervalSince1970 * 1000),
+                             "endedAt": stamp, "updatedAt": stamp, "seconds": max(0, Int(end.timeIntervalSince(start))),
+                             "completed": false, "goal": false, "type": "Mac focus"])
+                snapshot["sessions"] = rows
+                return true
             }
-            if let failure = writeError ?? coordinationError { throw failure }
         }
+    }
 
-        private func append(at url: URL) throws {
-            let source = try FileHandle(forReadingFrom: url)
-            defer { try? source.close() }
-            let limit = 4 * 1024 * 1024
-            guard let before = try source.read(upToCount: limit + 1), before.count <= limit,
-                  var file = try JSONSerialization.jsonObject(with: before) as? [String: Any],
-                  file["format"] as? String == "opportunity-desk", file["version"] as? Int == 1,
-                  file["sessions"] == nil || file["sessions"] is [[String: Any]] else {
+    static func publishWorkList(_ text: String, to file: URL) throws {
+        guard text.utf16.count <= 20_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        try update(file) { snapshot in
+            guard snapshot["workLists"] == nil || snapshot["workLists"] is [String: String] else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            var rows = file["sessions"] as? [[String: Any]] ?? []
-            guard !rows.contains(where: { $0["id"] as? String == id }) else { return }
-            let stamp = Int64(end.timeIntervalSince1970 * 1000)
-            rows.append(["id": id, "title": title, "step": step, "startedAt": Int64(start.timeIntervalSince1970 * 1000),
-                         "endedAt": stamp, "updatedAt": stamp, "seconds": max(0, Int(end.timeIntervalSince(start))),
-                         "completed": false, "goal": false, "type": "Mac focus"])
-            file["sessions"] = rows
-            let data = try JSONSerialization.data(withJSONObject: file, options: [.sortedKeys])
-            guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
-            guard try Data(contentsOf: url, options: .mappedIfSafe) == before else {
-                throw CocoaError(.fileWriteFileExists)
-            }
-            try data.write(to: url, options: .atomic)
+            var lists = snapshot["workLists"] as? [String: String] ?? [:]
+            guard lists["mac"] != text else { return false }
+            lists["mac"] = text
+            snapshot["workLists"] = lists
+            return true
         }
+    }
+
+    private static func update(_ file: URL, change: (inout [String: Any]) throws -> Bool) throws {
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinationError) { url in
+            do {
+                let source = try FileHandle(forReadingFrom: url)
+                defer { try? source.close() }
+                let limit = 4 * 1024 * 1024
+                guard let before = try source.read(upToCount: limit + 1), before.count <= limit,
+                      var snapshot = try JSONSerialization.jsonObject(with: before) as? [String: Any],
+                      snapshot["format"] as? String == "opportunity-desk", snapshot["version"] as? Int == 1 else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                guard try change(&snapshot) else { return }
+                let data = try JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys])
+                guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
+                guard try Data(contentsOf: url, options: .mappedIfSafe) == before else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                try data.write(to: url, options: .atomic)
+            } catch { writeError = error }
+        }
+        if let failure = writeError ?? coordinationError { throw failure }
     }
 
     func nextAction(now: Date, calendar: Calendar) -> String? {
