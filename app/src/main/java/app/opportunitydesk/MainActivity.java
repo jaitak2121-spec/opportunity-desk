@@ -41,15 +41,16 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER = 0xfff7f6fa;
-    private static final int INK = 0xff242034;
-    private static final int MUTED = 0xff625c70;
-    private static final int ACCENT = 0xff5e46a1;
-    private static final int TINT = 0xffeee8fc;
-    private static final int BORDER = 0xffe7e2ef;
-    private static final int STUDIO = 0xff211a35;
-    private static final int STUDIO_END = 0xff43336c;
-    private static final int STUDIO_TEXT = 0xffe7ddf9;
+    private static final int PAPER = 0xfff2f7fb;
+    private static final int INK = 0xff12273e;
+    private static final int MUTED = 0xff456078;
+    private static final int ACCENT = 0xff005b90;
+    private static final int TINT = 0xffddeff9;
+    private static final int BORDER = 0xffd3e3ef;
+    private static final int STUDIO = 0xff071522;
+    private static final int STUDIO_END = 0xff123d59;
+    private static final int STUDIO_TEXT = 0xffc2dff3;
+    private static final int CORE_LIGHT = 0xff94efff;
     private static final Pattern URL = Pattern.compile("https?://[^\\s<>]+", Pattern.CASE_INSENSITIVE);
     private static final String[] TABS = {"Today", "Saved", "Goals", "Check-in"};
     private static final String[] TYPES = {"Hackathon", "Internship", "Scholarship", "Other"};
@@ -320,7 +321,7 @@ public final class MainActivity extends Activity {
         header.setPadding(dp(20), dp(7), dp(16), dp(3));
         var mark = new android.widget.ImageView(this);
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        mark.setImageDrawable(icon(DeskIcon.Glyph.SPARK, 21, Color.WHITE));
+        mark.setImageDrawable(icon(DeskIcon.Glyph.CORE, 22, CORE_LIGHT));
         mark.setScaleType(android.widget.ImageView.ScaleType.CENTER);
         mark.setBackground(surface(STUDIO, 12, 0));
         header.addView(mark, new LinearLayout.LayoutParams(dp(36), dp(36)));
@@ -436,29 +437,19 @@ public final class MainActivity extends Activity {
 
     private void addAssistantPanel() {
         var panel = card(page, STUDIO);
-        var gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{STUDIO, STUDIO_END});
-        gradient.setCornerRadius(dp(23));
-        panel.setBackground(gradient);
+        panel.setBackground(assistantSurface());
         var top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         var copy = column();
-        addText(copy, "Desk Assistant", 25, Color.WHITE, true);
+        addText(copy, "G One", 29, Color.WHITE, true);
         addText(copy, "Ask about your schedule, priorities, or focus time.", 15, STUDIO_TEXT, false);
         top.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        var symbol = new android.widget.ImageView(this);
-        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        symbol.setImageDrawable(icon(DeskIcon.Glyph.SPARK, 29, 0xffe9dcff));
-        symbol.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        symbol.setBackground(surface(0x30ffffff, 19, 0x40ffffff));
-        var symbolParams = new LinearLayout.LayoutParams(dp(56), dp(56));
-        symbolParams.leftMargin = dp(10);
-        top.addView(symbol, symbolParams);
+        addAssistantCore(top);
         panel.addView(top);
         var actions = actionRow(panel, roomForCompactColumns());
-        var talk = button("Talk to assistant", true, () -> showAssistant("", false));
+        var talk = button("Talk to G One", true, () -> showAssistant("", false));
         talk.setTextColor(STUDIO);
-        talk.setBackground(pressable(0xffeaddff, 13, 0));
+        talk.setBackground(pressable(CORE_LIGHT, 13, 0));
         talk.setPadding(dp(6), dp(8), dp(6), dp(8));
         addAction(actions, talk);
         var morning = button("Start my day", false, this::showMorning);
@@ -466,6 +457,24 @@ public final class MainActivity extends Activity {
         morning.setBackground(pressable(0x18ffffff, 13, 0x62ffffff));
         morning.setPadding(dp(6), dp(8), dp(6), dp(8));
         addAction(actions, morning);
+    }
+
+    private GradientDrawable assistantSurface() {
+        var gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{STUDIO, STUDIO_END});
+        gradient.setCornerRadius(dp(20));
+        gradient.setStroke(dp(1), 0xff297192);
+        return gradient;
+    }
+
+    private void addAssistantCore(LinearLayout row) {
+        var symbol = new android.widget.ImageView(this);
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        symbol.setImageDrawable(icon(DeskIcon.Glyph.CORE, 38, CORE_LIGHT));
+        symbol.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        symbol.setBackground(surface(0x3029b8fa, 18, 0x6968e6ff));
+        var params = new LinearLayout.LayoutParams(dp(60), dp(60));
+        params.leftMargin = dp(12);
+        row.addView(symbol, params);
     }
 
     private void addTargetTile(LinearLayout group, ZonedDateTime now, boolean weekly) {
@@ -2698,22 +2707,33 @@ public final class MainActivity extends Activity {
 
     private void showAssistant(String prompt, boolean answerNow, boolean microphoneTest) {
         LinearLayout content = dialogBody();
-        LinearLayout voicePanel = card(content, TINT);
-        TextView status = addText(voicePanel, microphoneTest ? "Try saying “Hey, bro, open my notes.”" :
-            "Tap Speak, then ask a question.", 15, ACCENT, true);
+        LinearLayout voicePanel = card(content, STUDIO);
+        voicePanel.setBackground(assistantSurface());
+        var voiceHeader = new LinearLayout(this);
+        voiceHeader.setGravity(Gravity.CENTER_VERTICAL);
+        voicePanel.addView(voiceHeader);
+        var voiceCopy = column();
+        voiceHeader.addView(voiceCopy, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView status = addText(voiceCopy, microphoneTest ? "Try saying “Hey G One, open my notes.”" :
+            "Tap Speak, then ask a question.", 15, CORE_LIGHT, true);
+        addAssistantCore(voiceHeader);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout voiceActions = microphoneTest ? voicePanel : actionRow(voicePanel, roomForCompactColumns());
         Button speak = button(getString(R.string.speak), true, () -> {});
-        speak.setCompoundDrawablesWithIntrinsicBounds(icon(DeskIcon.Glyph.MIC, 18, Color.WHITE), null, null, null);
+        speak.setTextColor(STUDIO);
+        speak.setBackground(pressable(CORE_LIGHT, 13, 0));
+        speak.setCompoundDrawablesWithIntrinsicBounds(icon(DeskIcon.Glyph.MIC, 18, STUDIO), null, null, null);
         speak.setCompoundDrawablePadding(dp(7));
         addAction(voiceActions, speak);
         Button handsFree = button("Start hands-free", false, () -> {});
+        handsFree.setTextColor(Color.WHITE);
+        handsFree.setBackground(pressable(0x18ffffff, 13, 0x62ffffff));
         handsFree.setPadding(dp(5), dp(8), dp(5), dp(8));
         if (!microphoneTest) addAction(voiceActions, handsFree);
         LinearLayout composer = card(content, Color.WHITE);
         EditText question = field(composer, "Ask about your plan", prompt);
         question.setHint(R.string.assistant_hint);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(microphoneTest ? "Microphone test" : "Desk Assistant").setView(scroll(content))
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(microphoneTest ? "Microphone test" : "G One").setView(scroll(content))
             .setNegativeButton("Close", null).create();
         LinearLayout answer = card(content, Color.WHITE);
         answer.setVisibility(View.GONE);
@@ -4192,7 +4212,7 @@ public final class MainActivity extends Activity {
     }
 
     private android.graphics.drawable.RippleDrawable pressable(int color, int radius, int stroke) {
-        return new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x285e46a1),
+        return new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x28005b90),
             surface(color, radius, stroke), null);
     }
 

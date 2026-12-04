@@ -13,8 +13,8 @@ final class DeskWindow: NSWindow {
 final class VoicePanel: NSView {
     override func makeBackingLayer() -> CALayer {
         let layer = CAGradientLayer()
-        layer.colors = [NSColor(srgbRed: 0.057, green: 0.085, blue: 0.16, alpha: 1).cgColor,
-                        NSColor(srgbRed: 0.040, green: 0.058, blue: 0.11, alpha: 1).cgColor]
+        layer.colors = [NSColor(srgbRed: 0.047, green: 0.13, blue: 0.20, alpha: 1).cgColor,
+                        NSColor(srgbRed: 0.027, green: 0.063, blue: 0.109, alpha: 1).cgColor]
         layer.startPoint = CGPoint(x: 0, y: 1)
         layer.endPoint = CGPoint(x: 1, y: 0)
         return layer
@@ -23,7 +23,7 @@ final class VoicePanel: NSView {
 
 final class DeskSurface: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed: 0.073, green: 0.091, blue: 0.145, alpha: 1).setFill()
+        NSColor(srgbRed: 0.041, green: 0.085, blue: 0.133, alpha: 1).setFill()
         dirtyRect.fill()
     }
 }
@@ -78,7 +78,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let updateBanner = NSView()
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
     private let railInk = NSColor(srgbRed: 0.055, green: 0.12, blue: 0.22, alpha: 1)
-    private let railTint = NSColor(srgbRed: 0.79, green: 0.87, blue: 0.99, alpha: 1)
+    private let railTint = NSColor(srgbRed: 0.59, green: 0.92, blue: 0.99, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.delegate = self
@@ -135,7 +135,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         guard urls.contains(where: DeskCommand.isVoiceURL) else { return }
         showWindow()
         guard settings.bool(forKey: "vocalShortcutAllowed") else {
-            setReply("Enable the Hey, bro shortcut in Voice setup, then try again.")
+            setReply("Enable the vocal shortcut in Voice setup, then try again.")
             return
         }
         startListening(wakeResponse: true)
@@ -151,7 +151,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     func verifyWindow(snapshot: String? = nil, phase: AssistantPhase = .standby) -> Bool {
         buildWindow()
-        guard let window, let content = window.contentView, window.title == "Desk Assistant", listen.title == "Start listening" else {
+        guard let window, let content = window.contentView, window.title == "G One", listen.title == "Start listening" else {
             return false
         }
         for voicePhase in AssistantPhase.allCases {
@@ -173,7 +173,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         guard window == nil else { return }
         let frame = NSRect(x: 0, y: 0, width: 850, height: 660)
         let window = DeskWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Desk Assistant"
+        window.title = "G One"
         window.minSize = NSSize(width: 680, height: 600)
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
@@ -183,14 +183,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         sidebar.wantsLayer = true
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sidebar)
-        let symbol = NSImageView(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) ?? NSImage(size: .zero))
+        let symbol = NSImageView(image: NSImage(systemSymbolName: "hexagon.circle", accessibilityDescription: nil) ?? NSImage(size: .zero))
         symbol.symbolConfiguration = .init(pointSize: 26, weight: .medium)
         symbol.contentTintColor = railTint
         symbol.translatesAutoresizingMaskIntoConstraints = false
         symbol.widthAnchor.constraint(equalToConstant: 42).isActive = true
         symbol.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        let title = NSTextField(labelWithString: "Desk Assistant")
-        title.font = .systemFont(ofSize: 25, weight: .bold)
+        let title = NSTextField(labelWithString: "G One")
+        title.font = .systemFont(ofSize: 29, weight: .bold)
         title.textColor = .white
         status.textColor = railTint
         status.font = .systemFont(ofSize: 13, weight: .medium)
@@ -277,7 +277,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         responseArea.hasVerticalScroller = true
         responseArea.autohidesScrollers = true
         responseArea.drawsBackground = true
-        responseArea.backgroundColor = NSColor(srgbRed: 0.052, green: 0.070, blue: 0.121, alpha: 1)
+        responseArea.backgroundColor = NSColor(srgbRed: 0.031, green: 0.075, blue: 0.12, alpha: 1)
         responseArea.wantsLayer = true
         responseArea.layer?.cornerRadius = 14
         responseArea.layer?.borderWidth = 1
@@ -819,7 +819,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         shortcuts.placeholderString = "Allowed Mac shortcuts, separated by commas"
         let apple = NSButton(checkboxWithTitle: "Allow Apple online speech if offline is unavailable", target: nil, action: nil)
         apple.state = settings.bool(forKey: "appleSpeechAllowed") ? .on : .off
-        let vocal = NSButton(checkboxWithTitle: "Allow the Hey, bro Vocal Shortcut to start listening", target: nil, action: nil)
+        let vocal = NSButton(checkboxWithTitle: "Allow a Vocal Shortcut to start listening", target: nil, action: nil)
         vocal.state = settings.bool(forKey: "vocalShortcutAllowed") ? .on : .off
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 385, height: 208))
         let stack = NSStackView(views: [name, NSTextField(labelWithString: "Speech language"), language, terms, shortcuts, apple, vocal])
@@ -849,7 +849,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         settings.set(apple.state == .on, forKey: "appleSpeechAllowed")
         settings.set(vocal.state == .on, forKey: "vocalShortcutAllowed")
         if choice == .alertFirstButtonReturn {
-            setReply("Try saying “Hey, bro, open Calendar.” This test shows what I heard without running the command.")
+            setReply("Try saying “Hey G One, open Calendar.” This test shows what I heard without running the command.")
             startListening(test: true)
         } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 {
             showOwnerVoice()
@@ -979,7 +979,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         active = true
         voiceTest = test
         setListenButton(active: true)
-        setPhase(.waking, wakeResponse ? "“Hey, bro” detected" : "Checking speech permissions")
+        setPhase(.waking, wakeResponse ? "Vocal shortcut detected" : "Checking speech permissions")
         if wakeResponse { setReply("Getting ready to listen…") }
         requestingPermission = true
         SFSpeechRecognizer.requestAuthorization { [weak self] permission in
@@ -1600,6 +1600,8 @@ enum DeskAssistantApp {
             precondition(update(updateJSON.replacingOccurrences(of: "github.com", with: "example.com")) == nil)
             precondition(update(updateJSON.replacingOccurrences(of: "Opportunity-Desk-Mac.zip", with: "other.zip")) == nil)
             precondition(DeskCommand.parse("Hey, bro, open Safari") == .openApp("safari"))
+            precondition(DeskCommand.parse("Hey G One, open Safari") == .openApp("safari"))
+            precondition(DeskCommand.parse("Hey Gee One, plan my day") == .today)
             precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
             precondition(DeskCommand.parse("Plan my week") == .week)
             precondition(DeskCommand.parse("Hey bro, start my day") == .morning)

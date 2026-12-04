@@ -10,11 +10,11 @@ enum AssistantPhase: String, CaseIterable {
 
     var color: NSColor {
         switch self {
-        case .standby: return NSColor(srgbRed: 0.42, green: 0.58, blue: 0.88, alpha: 1)
-        case .waking: return NSColor(srgbRed: 0.65, green: 0.79, blue: 1, alpha: 1)
-        case .listening: return NSColor(srgbRed: 0.35, green: 0.92, blue: 0.96, alpha: 1)
-        case .thinking: return NSColor(srgbRed: 0.76, green: 0.66, blue: 1, alpha: 1)
-        case .speaking: return NSColor(srgbRed: 0.49, green: 0.95, blue: 0.73, alpha: 1)
+        case .standby: return NSColor(srgbRed: 0.40, green: 0.72, blue: 0.92, alpha: 1)
+        case .waking: return NSColor(srgbRed: 0.74, green: 0.96, blue: 1, alpha: 1)
+        case .listening: return NSColor(srgbRed: 0.33, green: 0.94, blue: 1, alpha: 1)
+        case .thinking: return NSColor(srgbRed: 0.57, green: 0.70, blue: 1, alpha: 1)
+        case .speaking: return NSColor(srgbRed: 0.54, green: 0.99, blue: 0.91, alpha: 1)
         }
     }
 
@@ -32,13 +32,13 @@ final class AssistantStage: NSView {
     override func makeBackingLayer() -> CALayer {
         let layer = CAGradientLayer()
         layer.colors = [
-            NSColor(srgbRed: 0.055, green: 0.086, blue: 0.17, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.032, green: 0.044, blue: 0.083, alpha: 1).cgColor
+            NSColor(srgbRed: 0.047, green: 0.13, blue: 0.21, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.027, green: 0.066, blue: 0.11, alpha: 1).cgColor
         ]
         layer.startPoint = CGPoint(x: 0.5, y: 1)
         layer.endPoint = CGPoint(x: 0.5, y: 0)
         layer.cornerRadius = 20
-        layer.borderColor = NSColor(srgbRed: 0.19, green: 0.25, blue: 0.38, alpha: 1).cgColor
+        layer.borderColor = NSColor(srgbRed: 0.20, green: 0.38, blue: 0.52, alpha: 1).cgColor
         layer.borderWidth = 1
         return layer
     }
@@ -115,6 +115,16 @@ final class AssistantOrb: NSView {
         func rect(_ size: CGFloat) -> CGRect {
             CGRect(x: center.x - size, y: center.y - size, width: size * 2, height: size * 2)
         }
+        func shell(_ size: CGFloat) -> CGPath {
+            let path = CGMutablePath()
+            for side in 0..<6 {
+                let angle = .pi / 2 + CGFloat(side) * .pi / 3
+                let point = CGPoint(x: center.x + cos(angle) * size, y: center.y + sin(angle) * size)
+                if side == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+            return path
+        }
         gradient([tint.withAlphaComponent(0.40), tint.withAlphaComponent(0.09), tint.withAlphaComponent(0)],
                  from: center, to: radius * 1.45)
 
@@ -135,6 +145,25 @@ final class AssistantOrb: NSView {
             context.strokePath()
         }
 
+        // Trace six conduits between the energy core and the outer ring.
+        context.setLineCap(.square)
+        context.setLineWidth(1.3)
+        context.setStrokeColor(tint.withAlphaComponent(0.38 + pulse).cgColor)
+        for index in 0..<6 {
+            let angle = CGFloat(index) * .pi / 3 + .pi / 2
+            let direction = CGPoint(x: cos(angle), y: sin(angle))
+            let offset = CGPoint(x: -direction.y, y: direction.x)
+            func point(_ distance: CGFloat, _ shift: CGFloat = 0) -> CGPoint {
+                CGPoint(x: center.x + direction.x * distance + offset.x * shift,
+                        y: center.y + direction.y * distance + offset.y * shift)
+            }
+            context.move(to: point(core))
+            context.addLine(to: point(radius * 0.82))
+            context.addLine(to: point(radius * 0.94, radius * 0.07))
+            context.addLine(to: point(radius * 1.14, radius * 0.07))
+            context.strokePath()
+        }
+
         let speed: CGFloat = phase == .thinking ? 2.5 : 0.85
         for arc in 0..<3 {
             let offset = CGFloat(arc) * 2.1 + clock * speed
@@ -147,16 +176,21 @@ final class AssistantOrb: NSView {
         }
 
         context.saveGState()
-        context.addEllipse(in: rect(core))
+        context.addPath(shell(core))
         context.clip()
         context.setFillColor(NSColor(srgbRed: 0.065, green: 0.13, blue: 0.24, alpha: 1).cgColor)
         context.fill(rect(core))
-        gradient([tint.withAlphaComponent(0.72), tint.withAlphaComponent(0.23), tint.withAlphaComponent(0)],
-                 from: CGPoint(x: center.x - core * 0.28, y: center.y + core * 0.3), to: core * 1.35)
+        gradient([tint.withAlphaComponent(0.82), tint.withAlphaComponent(0.32), tint.withAlphaComponent(0)],
+                 from: center, to: core * 1.1)
         context.restoreGState()
-        context.setLineWidth(1.4)
-        context.setStrokeColor(tint.withAlphaComponent(0.80).cgColor)
-        context.strokeEllipse(in: rect(core))
+        context.setLineWidth(1.6)
+        context.setStrokeColor(tint.withAlphaComponent(0.91).cgColor)
+        context.addPath(shell(core))
+        context.strokePath()
+        context.setLineWidth(1)
+        context.setStrokeColor(tint.withAlphaComponent(0.34).cgColor)
+        context.addPath(shell(core * 0.78))
+        context.strokePath()
 
         let configuration = NSImage.SymbolConfiguration(pointSize: core * 0.65, weight: .medium)
             .applying(.init(paletteColors: [NSColor.white]))

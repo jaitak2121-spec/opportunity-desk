@@ -7,7 +7,7 @@ enum DeskCommand: Equatable {
 
     private static func withoutGreeting(_ words: String) -> String {
         words.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^hey[, ]+bro(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)^hey[, ]+(?:bro|(?:g|gee)[. -]*(?:one|1))(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
     }
 
     static func casualHindi(_ words: String) -> Self? {
