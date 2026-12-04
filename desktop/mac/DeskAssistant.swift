@@ -412,6 +412,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if attached != nil {
             alert.addButton(withTitle: "Share Mac work list")
             alert.addButton(withTitle: "Disconnect")
+            alert.addButton(withTitle: "Transfer name and voice")
         }
         alert.addButton(withTitle: "Cancel")
         let choice = alert.runModal()
@@ -422,6 +423,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if attached != nil && choice == .alertThirdButtonReturn {
             settings.removeObject(forKey: "sharedPlan")
             setReply("Shared plan disconnected.")
+            return
+        }
+        if let attached, choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 {
+            showProfileTransfer(URL(fileURLWithPath: attached))
             return
         }
         guard choice == .alertFirstButtonReturn else { return }
@@ -435,6 +440,81 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setReply(plan.nextAction(now: Date(), calendar: .current) ?? "Plan attached. Ask me to review your progress.")
         } catch {
             setReply("The selected file couldn’t be read as an Opportunity Desk handoff.")
+        }
+    }
+
+    private func showProfileTransfer(_ file: URL) {
+        let name = settings.string(forKey: "preferredName") ?? ""
+        let alert = NSAlert()
+        alert.messageText = "Transfer name and voice"
+        alert.informativeText = "Share your enrolled profile with the other device using an encrypted copy in your linked plan. Enter the transfer code on the receiving device."
+        alert.addButton(withTitle: "Use transfer code")
+        alert.addButton(withTitle: "Cancel")
+        if OwnerVoice.enabled && !name.isEmpty { alert.addButton(withTitle: "Share my profile") }
+        let choice = alert.runModal()
+        if choice == .alertFirstButtonReturn { enterProfileCode(file) }
+        if choice == .alertThirdButtonReturn {
+            requireOwner("share your voice profile with your phone") {
+                Task {
+                    do {
+                        let code = try await Task.detached(priority: .userInitiated) {
+                            let transfer = try SharedProfile(name: name, embeddings: OwnerVoice.load()).seal()
+                            try DeskPlan.publishProfile(transfer.encoded, to: file)
+                            return transfer.code
+                        }.value
+                        let result = NSAlert()
+                        result.messageText = "Your transfer code"
+                        result.informativeText = "On Android, open Desk settings → Connect phone / laptop → Transfer name and voice → Use transfer code."
+                        let field = NSTextField(labelWithString: code)
+                        field.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
+                        field.isSelectable = true
+                        field.sizeToFit()
+                        result.accessoryView = field
+                        result.addButton(withTitle: "Done")
+                        result.runModal()
+                    } catch {
+                        self.setReply("Couldn’t share your profile. Check your name, enrollment, and linked file.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func enterProfileCode(_ file: URL) {
+        guard OwnerVoice.installed else {
+            setReply("Run Install Voice Matching from the Mac download first. Then reopen Transfer name and voice.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Use transfer code"
+        alert.informativeText = "Enter the code shown on Android. This replaces any name and voice enrollment on this Mac."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.placeholderString = "Transfer code"
+        field.setAccessibilityLabel("Transfer code")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Use profile")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let code = field.stringValue
+        requireOwner("use the transferred voice profile") {
+            Task {
+                do {
+                    let profile = try await Task.detached(priority: .userInitiated) {
+                        guard let encoded = try DeskPlan.read(file).encryptedProfileV1 else {
+                            throw CocoaError(.fileReadNoSuchFile)
+                        }
+                        return try SharedProfile.open(encoded, code: code)
+                    }.value
+                    guard self.settings.string(forKey: "sharedPlan") == file.path else { return }
+                    self.stop("Microphone off")
+                    try OwnerVoice.store(profile.embeddings)
+                    self.settings.set(profile.name, forKey: "preferredName")
+                    self.setReply("Name and voice profile ready on this Mac. Start listening to try it.")
+                } catch {
+                    self.setReply("Couldn’t use the profile. Check the code and wait for the linked file to sync.")
+                }
+            }
         }
     }
 

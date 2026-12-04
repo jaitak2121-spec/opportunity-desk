@@ -2198,6 +2198,10 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             importPlan(Uri.parse(linked), mood.isChecked());
         });
+        if (!linked.isEmpty()) addButton(content, "Transfer name and voice", false, () -> {
+            dialog.dismiss();
+            showProfileTransfer(Uri.parse(linked));
+        });
         var linkedUri = Uri.parse(linked);
         if (!linked.isEmpty() && getContentResolver().getPersistedUriPermissions().stream()
             .anyMatch(item -> item.getUri().equals(linkedUri) && item.isWritePermission())) {
@@ -2249,6 +2253,88 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showProfileTransfer(Uri uri) {
+        String name = getPreferences(MODE_PRIVATE).getString("preferredName", "");
+        boolean writable = getContentResolver().getPersistedUriPermissions().stream()
+            .anyMatch(item -> item.getUri().equals(uri) && item.isWritePermission());
+        var dialog = new AlertDialog.Builder(this).setTitle("Transfer name and voice")
+            .setMessage("Share your enrolled profile with the other device using an encrypted copy in your linked plan. Enter the transfer code on the receiving device.")
+            .setPositiveButton("Use transfer code", (d, which) -> enterProfileCode(uri))
+            .setNegativeButton("Cancel", null);
+        if (writable && ownerVoice.enrolled() && !name.isEmpty()) {
+            dialog.setNeutralButton("Share my profile", (d, which) -> shareProfile(uri, name));
+        }
+        dialog.show();
+    }
+
+    private void shareProfile(Uri uri, String name) {
+        String code = SharedProfile.newCode();
+        String enrollment = DeskData.prefs(this).getString(OwnerVoice.PROFILE, "[]");
+        if (!PUBLISHING_PLAN.compareAndSet(false, true)) {
+            handoffMessage("The shared plan is already updating.");
+            return;
+        }
+        new Thread(() -> {
+            try (var input = getContentResolver().openInputStream(uri)) {
+                var file = Handoff.read(input);
+                String expected = file.toString();
+                file.put(SharedProfile.FIELD, new SharedProfile(name, new JSONArray(enrollment)).seal(code));
+                writeLinkedPlan(uri, expected, file.toString(), () -> showProfileCode(code), "Couldn’t share your profile.");
+            } catch (java.io.IOException | java.security.GeneralSecurityException | JSONException | SecurityException error) {
+                finishPublish("Couldn’t share your profile. Check your enrollment and the linked file.");
+            }
+        }, "desk-profile-share").start();
+    }
+
+    private void showProfileCode(String code) {
+        var content = dialogBody();
+        addText(content, "On your Mac, open Connect phone → Transfer name and voice → Use transfer code.", 16, INK, false);
+        var text = addText(content, code, 20, INK, true);
+        text.setTextIsSelectable(true);
+        new AlertDialog.Builder(this).setTitle("Your transfer code").setView(content)
+            .setPositiveButton("Done", null).show();
+    }
+
+    private void enterProfileCode(Uri uri) {
+        var content = dialogBody();
+        var code = field(content, "Transfer code", "");
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        var dialog = new AlertDialog.Builder(this).setTitle("Use transfer code").setView(content)
+            .setPositiveButton("Use profile", null).setNegativeButton("Cancel", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String entered = value(code);
+            if (!entered.matches("[A-Za-z0-9_-]{22}")) {
+                code.setError("Enter the 22-character transfer code.");
+                return;
+            }
+            dialog.dismiss();
+            new Thread(() -> {
+                try (var input = getContentResolver().openInputStream(uri)) {
+                    var file = Handoff.read(input);
+                    if (!file.has(SharedProfile.FIELD)) {
+                        handoffMessage("No shared profile yet. Share it on your Mac and wait for the linked file to sync.");
+                        return;
+                    }
+                    var profile = SharedProfile.open(file.getString(SharedProfile.FIELD), entered);
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || !uri.toString().equals(getPreferences(MODE_PRIVATE).getString("linkedPlan", ""))) return;
+                        new AlertDialog.Builder(this).setTitle("Use profile for " + profile.name() + "?")
+                            .setMessage("This sets the assistant’s name for you and replaces any voice enrollment on this phone.")
+                            .setPositiveButton("Use profile", (d, which) -> {
+                                getPreferences(MODE_PRIVATE).edit().putString("preferredName", profile.name())
+                                    .putString(OwnerVoice.PROFILE, profile.embeddings().toString()).apply();
+                                render();
+                                handoffMessage("Name and voice profile ready on this phone. Use English for voice matching.");
+                            }).setNegativeButton("Cancel", null).show();
+                    });
+                } catch (java.io.IOException | java.security.GeneralSecurityException | JSONException | IllegalArgumentException | SecurityException error) {
+                    handoffMessage("Couldn’t open the profile. Check the code and wait for the linked file to sync.");
+                }
+            }, "desk-profile-import").start();
+        });
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == LINK_VOICE_NOTES) {
@@ -2297,15 +2383,20 @@ public final class MainActivity extends Activity {
                 .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             new Thread(() -> {
                 try {
-                    byte[] bytes = request == 11 ? snapshot :
-                        new android.util.AtomicFile(new java.io.File(getFilesDir(), "handoff-before-update.json")).readFully();
+                    byte[] bytes = snapshot;
+                    if (request == 15) {
+                        var backup = new android.util.AtomicFile(new java.io.File(getFilesDir(), "handoff-before-update.json"));
+                        var recovery = new JSONObject(new String(backup.readFully(), java.nio.charset.StandardCharsets.UTF_8));
+                        recovery.remove(SharedProfile.FIELD);
+                        bytes = recovery.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    }
                     if (bytes.length > Handoff.MAX_BYTES) throw new java.io.IOException("File exceeds 4 MB.");
                     try (var output = getContentResolver().openOutputStream(uri, "wt")) {
                         if (output == null) throw new java.io.IOException("File could not be opened.");
                         output.write(bytes);
                     }
                     handoffMessage("Handoff exported.");
-                } catch (java.io.IOException | SecurityException error) {
+                } catch (java.io.IOException | JSONException | SecurityException error) {
                     handoffMessage("Export failed: " + error.getMessage());
                 }
             }, "desk-export").start();
@@ -2361,7 +2452,9 @@ public final class MainActivity extends Activity {
                     applyHandoff(current, includeMood);
                     var updated = handoffSnapshot(includeMood, current.optJSONObject("workLists"));
                     if (!includeMood && current.optJSONArray("checkIns") != null) put(updated, "checkIns", current.optJSONArray("checkIns"));
-                    writeLinkedPlan(uri, current.toString(), updated.toString());
+                    if (current.has(SharedProfile.FIELD)) put(updated, SharedProfile.FIELD, current.opt(SharedProfile.FIELD));
+                    writeLinkedPlan(uri, current.toString(), updated.toString(), () -> handoffMessage("Shared plan updated."),
+                        "Shared plan update failed. Your merged plan is saved on this phone.");
                 });
             } catch (java.io.IOException | JSONException | SecurityException error) {
                 finishPublish("Couldn’t merge the shared plan. " + error.getMessage());
@@ -2369,7 +2462,7 @@ public final class MainActivity extends Activity {
         }, "desk-merge").start();
     }
 
-    private void writeLinkedPlan(Uri uri, String expected, String updated) {
+    private void writeLinkedPlan(Uri uri, String expected, String updated, Runnable success, String failure) {
         new Thread(() -> {
             byte[] bytes = updated.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             try {
@@ -2393,9 +2486,10 @@ public final class MainActivity extends Activity {
                     }
                     backup.delete();
                 }
-                finishPublish("Shared plan updated.");
+                PUBLISHING_PLAN.set(false);
+                runOnUiThread(() -> { if (!isDestroyed()) success.run(); });
             } catch (java.io.IOException | JSONException | SecurityException error) {
-                finishPublish("Shared plan update failed. " + error.getMessage() + " Your merged plan is saved on this phone.");
+                finishPublish(failure + " " + error.getMessage());
             }
         }, "desk-publish").start();
     }

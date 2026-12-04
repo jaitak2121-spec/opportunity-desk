@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 
 final class VoiceCapture: @unchecked Sendable {
@@ -86,5 +87,56 @@ enum OwnerVoice {
 
     static func matches(_ sample: [Double], profile: [[Double]]) -> Bool {
         profile.count == 3 && profile.filter { score($0, sample) >= threshold }.count >= 2
+    }
+}
+
+struct SharedProfile: Codable {
+    static let field = "encryptedProfileV1"
+    private static let modelID = "campplus-53cab20b"
+    private let model: String
+    let name: String
+    let embeddings: [[Double]]
+
+    init(name: String, embeddings: [[Double]]) {
+        model = Self.modelID
+        self.name = name
+        self.embeddings = embeddings
+    }
+
+    func seal() throws -> (encoded: String, code: String) {
+        try validate()
+        let key = SymmetricKey(size: .bits128)
+        let code = key.withUnsafeBytes { Data($0).base64EncodedString() }
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let box = try AES.GCM.seal(JSONEncoder().encode(self), using: key)
+        guard let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
+        return (combined.base64EncodedString(), code)
+    }
+
+    static func open(_ encoded: String, code: String) throws -> Self {
+        let input = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.range(of: #"^[A-Za-z0-9_-]{22}$"#, options: .regularExpression) != nil,
+              let key = Data(base64Encoded: input.replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/") + "=="), key.count == 16,
+              encoded.utf8.count <= 32_768, let data = Data(base64Encoded: encoded) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let payload = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: SymmetricKey(data: key))
+        let profile = try JSONDecoder().decode(Self.self, from: payload)
+        try profile.validate()
+        return profile
+    }
+
+    private func validate() throws {
+        guard model == Self.modelID, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.utf16.count <= 60, embeddings.count == 3, embeddings.allSatisfy({ row in
+                  guard row.count == 192 else { return false }
+                  let norm = row.reduce(0.0) { sum, value in
+                      let compatible = Double(Float(value))
+                      return sum + compatible * compatible
+                  }
+                  return norm.isFinite && norm > 0
+              }) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }

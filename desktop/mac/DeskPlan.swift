@@ -64,6 +64,7 @@ struct DeskPlan: Decodable {
     let targets: [Target]?
     let checklists: [String: [String]]?
     let workLists: [String: String]?
+    let encryptedProfileV1: String?
 
     static func read(_ url: URL) throws -> Self {
         let file = try FileHandle(forReadingFrom: url)
@@ -202,6 +203,13 @@ struct DeskPlan: Decodable {
             guard lists["mac"] != text else { return false }
             lists["mac"] = text
             snapshot["workLists"] = lists
+            return true
+        }
+    }
+
+    static func publishProfile(_ encoded: String, to file: URL) throws {
+        try update(file) { snapshot in
+            snapshot[SharedProfile.field] = encoded
             return true
         }
     }
