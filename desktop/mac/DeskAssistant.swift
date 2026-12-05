@@ -44,6 +44,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var silence: Timer?
     private var wake: DispatchWorkItem?
     private var pendingWake: UUID?
+    private var interpretation: Task<Void, Never>?
     private var active = false
     private var requestingPermission = false
     private var calendarRequest: UUID?
@@ -1178,7 +1179,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                         self.transcript = words
                         if capture == nil { self.setHeard(words) }
                         self.silence?.invalidate()
-                        self.silence = Timer.scheduledTimer(withTimeInterval: self.capturingPlan ? 4 : 2.2, repeats: false) { [weak self] _ in
+                        self.silence = Timer.scheduledTimer(withTimeInterval: self.capturingPlan ? 5.5 : 4, repeats: false) { [weak self] _ in
                             DispatchQueue.main.async {
                                 guard let self, self.turnID == id else { return }
                                 self.finishTurn(self.transcript)
@@ -1191,7 +1192,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 }
             }
         }
-        timeout = Timer.scheduledTimer(withTimeInterval: capturingPlan ? 60 : 18, repeats: false) { [weak self] _ in
+        timeout = Timer.scheduledTimer(withTimeInterval: capturingPlan ? 60 : 35, repeats: false) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.turnID == id else { return }
                 if self.transcript.isEmpty { self.stop("No speech heard · microphone off") }
@@ -1223,6 +1224,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         capturingPlan = false
         voicePlanDraft = nil
         pendingWake = nil
+        interpretation?.cancel()
+        interpretation = nil
         requestingPermission = false
         calendarRequest = nil
         noteRequest = nil
@@ -1255,6 +1258,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         guard !words.isEmpty else { stop("No speech heard · microphone off"); return }
+        if ownerSamples == nil, DeskCommand.parse(words) == .ready {
+            setHeard(words)
+            say("I’m listening.")
+            return
+        }
         if let audio {
             verifyTurn(words, audio: audio)
             return
@@ -1269,7 +1277,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if voicePlanDraft != nil {
             switch command {
             case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
-            default: say("Say save plan, review plan, or cancel plan. Say save and share plan to update your linked phone.")
+            default: interpretSpeech(words, context: .planDraft)
             }
             return
         }
@@ -1281,18 +1289,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         default: plan = DeskCommand.planDraft(words, continuing: continuing)
         }
         if !plan.isEmpty {
-            pending = nil
-            pendingFocus = nil
-            projectLink = nil
-            if plan.utf16.count > 1000 {
-                stop("Microphone off")
-                showWorkList(draft: plan, hindi: false, plan: true)
-            } else {
-                voicePlanDraft = plan
-                let tasks = plan.split(separator: "\n").map(String.init).joined(separator: ". ")
-                let sharing = settings.string(forKey: "sharedPlan") == nil ? "" : " Or say save and share plan."
-                say("Your draft. \(tasks). Say save plan, review plan, or cancel plan.\(sharing)")
-            }
+            presentVoiceDraft(plan)
             return
         }
         let draft = DeskCommand.taskDraft(words)
@@ -1303,10 +1300,69 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showWorkList(draft: draft, hindi: hindi)
             return
         }
+        if command == .unknown {
+            let now = Date()
+            let context: VoiceIntent.Context
+            if let pending, pending.1 > now { context = .shortcutConfirmation }
+            else if let pendingFocus, pendingFocus.1 > now { context = .focusConfirmation }
+            else if let projectLink, projectLink.1 > now { context = .projectLink }
+            else { context = .none }
+            interpretSpeech(words, context: context)
+            return
+        }
+        if case .openApp(let name) = command, DeskCommand.appIDs[name] == nil {
+            interpretSpeech(words, context: .none)
+            return
+        }
+        performVoiceCommand(command, words: words)
+    }
+
+    private func performVoiceCommand(_ command: DeskCommand, words: String) {
         if command != .confirmShortcut { pending = nil }
         if command != .confirmFocus { pendingFocus = nil }
         if command != .openProject { projectLink = nil }
         handle(command, hindi: DeskCommand.casualHindi(words) != nil || DeskCommand.hindiNote(words))
+    }
+
+    private func presentVoiceDraft(_ plan: String) {
+        pending = nil
+        pendingFocus = nil
+        projectLink = nil
+        if plan.utf16.count > 1000 {
+            stop("Microphone off")
+            showWorkList(draft: plan, hindi: false, plan: true)
+        } else {
+            voicePlanDraft = plan
+            let tasks = plan.split(separator: "\n").map(String.init).joined(separator: ". ")
+            say("I have \(tasks). Would you like me to save it, review it, or discard it?")
+        }
+    }
+
+    private func interpretSpeech(_ words: String, context: VoiceIntent.Context) {
+        setPhase(.thinking, "Understanding what you said")
+        interpretation?.cancel()
+        interpretation = Task {
+            let intent = await VoiceIntent.interpret(words, context: context)
+            guard !Task.isCancelled, active, NSApp.isActive else { return }
+            interpretation = nil
+            switch intent {
+            case .command(let command):
+                if context == .planDraft {
+                    switch command {
+                    case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
+                    default: say("There’s still a draft open. Would you like to save it or discard it?")
+                    }
+                } else {
+                    performVoiceCommand(command, words: words)
+                }
+            case .draft(let plan) where context != .planDraft: presentVoiceDraft(plan)
+            case .unavailable:
+                say("Natural-language understanding is unavailable. Check Apple Intelligence in System Settings.")
+            default:
+                say(context == .planDraft ? "Would you like me to save or discard that draft?"
+                    : "I heard you. What would you like me to do with that?")
+            }
+        }
     }
 
     private func setHeard(_ message: String) {
@@ -1749,6 +1805,12 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Cancel plan") == .cancel)
             precondition(DeskCommand.parse("Jeevan") == .ready)
             precondition(DeskCommand.parse("Hey Jeevan, plan my week") == .week)
+            precondition(VoiceIntent.route("savePlan", detail: "", context: .none) == .clarify)
+            precondition(VoiceIntent.route("savePlan", detail: "", context: .planDraft) == .command(.savePlan(share: false)))
+            precondition(VoiceIntent.route("confirmShortcut", detail: "", context: .focusConfirmation) == .clarify)
+            precondition(VoiceIntent.route("music", detail: "https://example.com", context: .none) == .clarify)
+            precondition(VoiceIntent.route("plan", detail: "Draft the demo\nSend the application", context: .none) ==
+                .draft("Draft the demo\nSend the application"))
             precondition(DeskCommand.playDhun("Kesariya").availableToGuest)
             precondition(!DeskCommand.savePlan(share: true).availableToGuest)
             precondition(!DeskCommand.shortcut("Focus").availableToGuest)
