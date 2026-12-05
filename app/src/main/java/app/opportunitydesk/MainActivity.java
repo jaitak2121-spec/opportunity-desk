@@ -87,6 +87,13 @@ public final class MainActivity extends Activity {
     private boolean phoneSpeechTest;
     private Runnable interruptSpeech;
     private boolean watchingCalendar;
+    private final android.os.Handler syncHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable syncTick = this::syncAccount;
+    private boolean accountForeground;
+    private boolean accountBusy;
+    private int accountGeneration;
+    private String accountStatus = "Ready to sync.";
+    private String lastMacSessions = "";
     private final android.database.ContentObserver calendarObserver = new android.database.ContentObserver(
         new android.os.Handler(android.os.Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) {
@@ -139,6 +146,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        accountForeground = false;
+        syncHandler.removeCallbacks(syncTick);
         if (interruptSpeech != null) interruptSpeech.run();
         if (enrollmentDialog != null) enrollmentDialog.dismiss();
         ownerVoice.cancel();
@@ -152,6 +161,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        accountForeground = true;
+        syncAccount();
         watchCalendar();
         if (tab == 0) render();
         checkForUpdate();
@@ -2180,6 +2191,112 @@ public final class MainActivity extends Activity {
         return new Planner.Step(goal.optString("week"), 25);
     }
 
+    private void showPrivateAccount() {
+        var prefs = DeskData.prefs(this);
+        var body = dialogBody();
+        addText(body, "Pair with Jeevan on your Mac. Work lists, goals, opportunities and focus progress sync while both apps are open and on the same private network.", 16, INK, false);
+        addText(body, "Mood check-ins, notes, Gemini settings and voice profiles stay outside account sync.", 15, MUTED, false);
+        boolean connected = prefs.contains("privateSyncToken");
+        if (connected) addText(body, accountStatus, 15, ACCENT, true);
+        var field = field(body, "Pairing code from your Mac", "");
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        var dialog = formDialog("Private account sync", body);
+        if (connected) addButton(body, "Disconnect this phone", false, () -> {
+            accountGeneration++;
+            accountStatus = "Ready to sync.";
+            prefs.edit().remove("privateSyncToken").remove("privateSyncIv").apply();
+            syncHandler.removeCallbacks(syncTick);
+            dialog.dismiss();
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Connect");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String code = value(field);
+            final PrivateSync host;
+            try { host = PrivateSync.parse(code); }
+            catch (IllegalArgumentException error) {
+                field.setError("Paste the pairing code shown in Jeevan on your Mac.");
+                return;
+            }
+            int generation = ++accountGeneration;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            new Thread(() -> {
+                try {
+                    var existing = host.request(null);
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || generation != accountGeneration) return;
+                        try {
+                            var edit = prefs.edit();
+                            ResearchClient.storeSecret(edit, PrivateSync.SECRET, code);
+                            edit.apply();
+                            applyHandoff(existing, false);
+                            String androidWork = existing.optJSONObject("workLists") == null ? "" :
+                                existing.optJSONObject("workLists").optString("android");
+                            var tasks = new java.util.LinkedHashSet<>(workTasks());
+                            tasks.addAll(WorkList.lines(androidWork));
+                            getPreferences(MODE_PRIVATE).edit().putString("workList", String.join("\n", tasks)).apply();
+                            accountStatus = "Connected to your Mac.";
+                            dialog.dismiss();
+                            syncAccount();
+                            handoffMessage("Private account connected. Check Workload manager for Mac tasks.");
+                        } catch (Exception error) {
+                            field.setError("Couldn’t store the pairing code securely.");
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                        }
+                    });
+                } catch (Exception error) {
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || generation != accountGeneration || !dialog.isShowing()) return;
+                        field.setError("Couldn’t reach your Mac. Check the pairing code and Wi-Fi.");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                    });
+                }
+            }, "jeevan-pair").start();
+        });
+    }
+
+    private void syncAccount() {
+        syncHandler.removeCallbacks(syncTick);
+        if (!accountForeground || isDestroyed() || !DeskData.prefs(this).contains("privateSyncToken")) return;
+        syncHandler.postDelayed(syncTick, 12_000);
+        if (accountBusy) return;
+        int generation = accountGeneration;
+        String outgoing = handoffSnapshot(false, null).toString();
+        accountBusy = true;
+        new Thread(() -> {
+            try {
+                var host = PrivateSync.parse(ResearchClient.loadSecret(this, PrivateSync.SECRET));
+                var result = host.request(new JSONObject(outgoing));
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != accountGeneration) return;
+                    accountStatus = "Connected to your Mac. Progress is up to date.";
+                    var lists = result.optJSONObject("workLists");
+                    String work = lists == null ? "" : lists.optString("mac");
+                    String oldWork = getPreferences(MODE_PRIVATE).getString("macWorkList", "");
+                    var macSessions = new JSONArray();
+                    var rows = result.optJSONArray("sessions");
+                    for (int i = 0; rows != null && i < rows.length(); i++) {
+                        var row = rows.optJSONObject(i);
+                        if (row != null && "Mac focus".equals(row.optString("type"))) macSessions.put(row);
+                    }
+                    if (!oldWork.equals(work) || !lastMacSessions.equals(macSessions.toString())) {
+                        lastMacSessions = macSessions.toString();
+                        var incoming = new JSONObject();
+                        put(incoming, "workLists", new JSONObject());
+                        put(incoming.optJSONObject("workLists"), "mac", work);
+                        put(incoming, "sessions", macSessions);
+                        applyHandoff(incoming, false);
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (generation == accountGeneration) accountStatus = "Mac is offline or unreachable. Your changes are saved on this phone.";
+                });
+            } finally {
+                runOnUiThread(() -> accountBusy = false);
+            }
+        }, "jeevan-sync").start();
+    }
+
     private void showHandoff() {
         LinearLayout content = dialogBody();
         addText(content, "Export to a folder both devices can open. On Mac, choose Connect phone and select the same file.", 16, INK, false);
@@ -2189,6 +2306,10 @@ public final class MainActivity extends Activity {
         content.addView(mood);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect phone / laptop")
             .setView(scroll(content)).setNegativeButton("Close", null).create();
+        addButton(content, "Private account sync", true, () -> {
+            dialog.dismiss();
+            showPrivateAccount();
+        });
         addButton(content, "Export handoff file", true, () -> {
             handoffMood = mood.isChecked();
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")

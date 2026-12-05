@@ -306,3 +306,60 @@ struct DeskPlan: Decodable {
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
+
+@MainActor
+final class PrivateSyncHost {
+    let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Opportunity Desk/Private Sync", isDirectory: true)
+    private var process: Process?
+
+    var running: Bool { process?.isRunning == true }
+    var macFile: URL { directory.appendingPathComponent("mac.json") }
+
+    func start() throws {
+        guard !running else { return }
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !files.fileExists(atPath: macFile.path) {
+            try Data(#"{"format":"opportunity-desk","version":1}"#.utf8).write(to: macFile, options: .atomic)
+        }
+        try? files.removeItem(at: directory.appendingPathComponent("pairing.json"))
+        guard let script = Bundle.main.url(forResource: "account_sync", withExtension: "py") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        command.arguments = ["python3", script.path, directory.path]
+        command.environment = ["PATH": "/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:/usr/bin:/bin",
+                               "PYTHONDONTWRITEBYTECODE": "1"]
+        command.standardOutput = FileHandle.nullDevice
+        command.standardError = FileHandle.nullDevice
+        try command.run()
+        process = command
+    }
+
+    func stop() {
+        if let process, process.isRunning { process.terminate() }
+        process = nil
+    }
+
+    func code() -> String? {
+        guard running,
+              let data = try? Data(contentsOf: directory.appendingPathComponent("pairing.json")),
+              let result = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return result["code"]
+    }
+
+    func plan() -> DeskPlan? {
+        let android = directory.appendingPathComponent("android.json")
+        guard let mac = try? DeskPlan.read(macFile) else { return nil }
+        let phone = try? DeskPlan.read(android)
+        let plan = DeskPlan(format: "opportunity-desk", version: 1,
+            opportunities: phone?.opportunities, goals: phone?.goals,
+            sessions: (phone?.sessions ?? []) + (mac.sessions ?? []),
+            focus: phone?.focus, targets: phone?.targets, checklists: phone?.checklists,
+            workLists: (phone?.workLists ?? [:]).merging(mac.workLists ?? [:]) { _, local in local },
+            encryptedProfileV1: nil)
+        return plan
+    }
+}

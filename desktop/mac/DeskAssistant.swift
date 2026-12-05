@@ -35,6 +35,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let speaker = AVSpeechSynthesizer()
     private var utteranceID: ObjectIdentifier?
     private let events = EKEventStore()
+    private let accountHost = PrivateSyncHost()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var turnID: UUID?
@@ -111,6 +112,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         showWindow()
         screenPlanHotKey = ScreenPlanHotKey { [weak self] in self?.captureScreenPlan() }
         checkForUpdate()
+        if settings.bool(forKey: "privateSyncEnabled") { try? startPrivateSync() }
         flushFocusLogs()
         if !settings.bool(forKey: "voiceSetupSeen") {
             settings.set(true, forKey: "voiceSetupSeen")
@@ -154,6 +156,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        accountHost.stop()
         wakeListener.disarm()
         interruptListener.disarm()
         armWakeWork?.cancel()
@@ -517,8 +520,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             alert.addButton(withTitle: "Disconnect")
             alert.addButton(withTitle: "Transfer name and voice")
         }
+        alert.addButton(withTitle: "Private account sync")
         alert.addButton(withTitle: "Cancel")
         let choice = alert.runModal()
+        let accountButton = attached == nil ? NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+            : NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 2
+        if choice.rawValue == accountButton { showPrivateSync(); return }
         if attached != nil && choice == .alertSecondButtonReturn {
             shareMacPlan(settings.string(forKey: "workList") ?? "")
             return
@@ -543,6 +550,70 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setReply(plan.nextAction(now: Date(), calendar: .current) ?? "Plan attached. Ask me to review your progress.")
         } catch {
             setReply("The selected file couldn’t be read as an Opportunity Desk handoff.")
+        }
+    }
+
+    private func startPrivateSync() throws {
+        try accountHost.start()
+        try DeskPlan.publishWorkList(settings.string(forKey: "workList") ?? "", to: accountHost.macFile)
+        settings.set(true, forKey: "privateSyncEnabled")
+    }
+
+    private func showPrivateSync() {
+        let alert = NSAlert()
+        alert.messageText = "Private account sync"
+        if let code = accountHost.code() {
+            alert.informativeText = "On Android, open Connect phone / laptop → Private account sync and paste this pairing code. Keep Jeevan open and connect both devices to the same private network."
+            let field = NSTextField(string: code)
+            field.isEditable = false
+            field.isSelectable = true
+            field.frame.size.width = 420
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Copy pairing code")
+            alert.addButton(withTitle: "Close")
+            alert.addButton(withTitle: "Stop private sync")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code, forType: .string)
+            case .alertThirdButtonReturn:
+                settings.set(false, forKey: "privateSyncEnabled")
+                accountHost.stop()
+                setReply("Private account sync stopped.")
+            default: break
+            }
+        } else {
+            alert.informativeText = "Run your Jeevan account on this Mac. The Android app can automatically sync work lists, goals, opportunities and focus progress on the same private network. Gemini, mood check-ins, voice data and notes are outside account sync."
+            alert.addButton(withTitle: "Start private sync")
+            alert.addButton(withTitle: "Cancel")
+            if settings.bool(forKey: "privateSyncEnabled") { alert.addButton(withTitle: "Stop private sync") }
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                do {
+                    try startPrivateSync()
+                    let host = accountHost
+                    Task {
+                        for _ in 0..<20 {
+                            if host.code() != nil {
+                                if NSApp.isActive && self.window?.isVisible == true { self.showPrivateSync() }
+                                else { self.setReply("Private sync is running. Open Connect phone to copy your pairing code.") }
+                                return
+                            }
+                            if !host.running { break }
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                        }
+                        self.setReply("Couldn’t start private sync. Check that Python 3 is installed and the Mac is on a private network.")
+                    }
+                } catch {
+                    accountHost.stop()
+                    setReply("Couldn’t start private sync.")
+                }
+            case .alertThirdButtonReturn:
+                settings.set(false, forKey: "privateSyncEnabled")
+                accountHost.stop()
+                setReply("Private account sync stopped.")
+            default: break
+            }
         }
     }
 
@@ -622,6 +693,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func sharedPlan() -> DeskPlan? {
+        if settings.bool(forKey: "privateSyncEnabled") { return accountHost.plan() }
         guard let path = settings.string(forKey: "sharedPlan") else { return nil }
         return try? DeskPlan.read(URL(fileURLWithPath: path))
     }
@@ -1019,6 +1091,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func storeWorkList(_ text: String) -> Bool {
         guard text.utf16.count <= 20_000 else { return false }
+        if settings.bool(forKey: "privateSyncEnabled") {
+            do { try DeskPlan.publishWorkList(text, to: accountHost.macFile) }
+            catch { setReply("Couldn’t update the private account."); return false }
+        }
         settings.set(text, forKey: "workList")
         return true
     }
@@ -1959,7 +2035,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             message += "25 मिनट का फोकस टाइमर तैयार है।"
             if settings.string(forKey: "focusFolder") != nil { message += " आपका चुना हुआ प्रोजेक्ट फ़ोल्डर भी खुलेगा।" }
             if let name = focusShortcut() { message += " \(name) चलाने से पहले Mac की पुष्टि चाहिए होगी।" }
-            if settings.string(forKey: "sharedPlan") == nil { message += " समय लॉग करने के लिए पहले शेयर किया हुआ प्लान जोड़ लो।" }
+            if !settings.bool(forKey: "privateSyncEnabled") && settings.string(forKey: "sharedPlan") == nil { message += " समय लॉग करने के लिए पहले शेयर किया हुआ प्लान जोड़ लो।" }
             say(message + " शुरू करने के लिए बोलो, हाँ, फोकस शुरू करो।")
             return
         }
@@ -1967,7 +2043,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ?? "A 25-minute focus timer is ready."
         if settings.string(forKey: "focusFolder") != nil { message += " I’ll open your chosen project folder." }
         if let name = focusShortcut() { message += " I’ll ask you to authenticate before running \(name)." }
-        if settings.string(forKey: "sharedPlan") == nil { message += " Attach a shared plan to count this time toward your targets." }
+        if !settings.bool(forKey: "privateSyncEnabled") && settings.string(forKey: "sharedPlan") == nil { message += " Attach a shared plan to count this time toward your targets." }
         say(message + " Say confirm focus to start.")
     }
 
@@ -2005,7 +2081,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func startFocus(_ project: DeskPlan.Project?, hindi: Bool = false) {
-        let file = settings.string(forKey: "sharedPlan").map { URL(fileURLWithPath: $0) }
+        let file = settings.bool(forKey: "privateSyncEnabled") ? accountHost.macFile
+            : settings.string(forKey: "sharedPlan").map { URL(fileURLWithPath: $0) }
         focusSession = (UUID().uuidString, project?.title ?? "Focus session", project?.step ?? "Focus work", Date(), file)
         projectLink = project?.link.map { ($0, Date().addingTimeInterval(75)) }
         focusTimer = Timer.scheduledTimer(withTimeInterval: 25 * 60, repeats: false) { [weak self] _ in

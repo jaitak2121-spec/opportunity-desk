@@ -106,6 +106,12 @@ The ZIP is locally signed and has no Apple Developer ID notarization. If macOS b
 3. On Android, open **Desk settings → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also open **Connect phone / laptop → Control laptop from phone** or ask G One “Connect to my laptop.”
 4. Approve the connection or authenticate in RustDesk. Opportunity Desk only stores the laptop ID locally. RustDesk handles authentication and the remote session.
 
+## Private account sync
+
+On Mac, open **Connect phone → Private account sync → Start private sync**. On Android, open **Desk settings → Connect phone / laptop → Private account sync** and paste the Mac's pairing code. The code is an account credential. Keep it private.
+
+Both devices use the same private Wi-Fi or LAN. Leave Jeevan open on the Mac. Android checks for changes while its app is open, including when you reopen it. The account syncs work lists, opportunities, goals, focus blocks, targets and completed sessions. Mood check-ins, notes, voice profiles and API keys remain outside account sync. There is no model API in this connection. The Mac runs the host using Python 3 and the system OpenSSL. If the Mac's LAN address changes, restart private sync and pair with its new code.
+
 ## Optional Gemini advice
 
 On Mac, open **Voice setup → Gemini setup**. On Android, open **Talk to G One → Gemini setup**. Enter your [Google AI Studio API key](https://aistudio.google.com/apikey) on each device where you want to use Gemini. Keys are stored in macOS Keychain or encrypted with Android Keystore and are excluded from handoff. You can remove a key from the same screen.
