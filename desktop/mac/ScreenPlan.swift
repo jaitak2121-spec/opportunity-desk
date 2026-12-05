@@ -38,7 +38,9 @@ final class ScreenPlanHotKey {
 }
 
 enum ScreenPlan {
-    static func selectedText(prefersHindi: Bool) throws -> String? {
+    enum Selection { case cancelled, text(String) }
+
+    static func selectedText(prefersHindi: Bool) throws -> Selection {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -50,8 +52,9 @@ enum ScreenPlan {
         capture.standardError = FileHandle.nullDevice
         try capture.run()
         capture.waitUntilExit()
+        if capture.terminationReason == .exit, !files.fileExists(atPath: image.path),
+           capture.terminationStatus == 0 || capture.terminationStatus == 1 { return .cancelled }
         guard capture.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
-        guard files.fileExists(atPath: image.path) else { return nil }
-        return try ImageScan.read(image, prefersHindi: prefersHindi)
+        return .text(try ImageScan.read(image, prefersHindi: prefersHindi))
     }
 }

@@ -4,6 +4,8 @@ enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
     case saveCalendarEvent
+    case linkedInSaved
+    case bookHackathonPrep
     case playDhun(String)
 
     var availableToGuest: Bool {
@@ -89,6 +91,15 @@ enum DeskCommand: Equatable {
         let text = withoutGreeting(input)
         let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
+        if lower.contains("linkedin"), lower.contains("saved"), lower.contains("post"),
+           lower.range(of: #"(?i)\b(?:see|read|open|check|look|find|use|show)\b"#, options: .regularExpression) != nil {
+            return .linkedInSaved
+        }
+        if lower.range(of: #"(?i)\b(?:read|see|look at|check|scan|capture)\s+(?:what(?:'s| is)\s+on\s+)?(?:(?:my|the|this)\s+)?screen\b"#,
+                       options: .regularExpression) != nil,
+           lower.range(of: #"(?i)\b(?:don't|do not|never|without)\b"#, options: .regularExpression) == nil {
+            return .screenPlan
+        }
         func rest(_ prefix: String) -> String {
             String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -105,6 +116,7 @@ enum DeskCommand: Equatable {
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
         case "save the event", "add the event", "confirm event": return .saveCalendarEvent
+        case "book the prep slot", "book that prep slot", "reserve the prep slot", "put that prep on my calendar": return .bookHackathonPrep
         case "plan from screen", "capture my screen": return .screenPlan
         case "open voice control settings", "show voice control settings": return .voiceControl
         case "start my day", "morning brief", "morning briefing": return .morning

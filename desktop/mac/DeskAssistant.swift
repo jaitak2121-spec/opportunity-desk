@@ -76,6 +76,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let reply = NSTextView()
     private var availableUpdate: AppUpdate?
     private var scanningImage = false
+    private var screenCaptureAfterReply = false
+    private var screenSourceApp: NSRunningApplication?
+    private var hackathonContextUntil: Date?
+    private var hackathonName: String?
+    private var proposedHackathonPrep: (draft: VoiceIntent.CalendarDraft, expires: Date)?
     private var screenPlanHotKey: ScreenPlanHotKey?
     private var capturingPlan = false
     private var voicePlanDraft: String?
@@ -165,6 +170,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func wakeFromIdle() {
         guard !active, !requestingPermission, NSApp.modalWindow == nil else { return }
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { screenSourceApp = front }
         armWakeWork?.cancel()
         wakeListener.disarm()
         showWindow()
@@ -214,7 +221,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         armWakeWork?.cancel()
         guard settings.bool(forKey: "localWakeEnabled") else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.active, !self.requestingPermission, self.pendingWake == nil,
+            guard let self, !self.active, !self.requestingPermission, !self.scanningImage,
+                  self.utteranceID == nil, self.pendingWake == nil,
                   !self.wakeSuspended, !NSApp.isHidden, NSApp.modalWindow == nil,
                   self.window?.isVisible == true || self.window?.isMiniaturized == true else { return }
             self.wakeListener.arm()
@@ -692,24 +700,134 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     @objc private func captureScreenPlan() {
         guard !scanningImage, NSApp.modalWindow == nil else { return }
-        stop("Microphone off")
         scanningImage = true
+        wakeListener.disarm()
+        stop("Microphone paused · selecting screen text")
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            scanningImage = false
+            showWindow()
+            setPhase(.standby, "Screen recording permission needed")
+            setReply("Allow G One under Privacy & Security → Screen & System Audio Recording, then try again. You can also use Scan image with a screenshot.")
+            scheduleWake()
+            return
+        }
+        setPhase(.thinking, "Drag over the text you want to read")
+        setReply("Select the post or text on your screen. Press Escape to cancel.")
+        let wasActive = NSApp.isActive
+        window?.orderOut(nil)
+        if wasActive { screenSourceApp?.activate(options: []) }
         let hindi = settings.string(forKey: "speechLanguage") == "hi-IN"
         Task {
-            defer { scanningImage = false }
+            defer {
+                scanningImage = false
+                scheduleWake()
+            }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try ScreenPlan.selectedText(prefersHindi: hindi)
                 }.value
-                guard let result else { return }
                 showWindow()
-                guard !result.isEmpty else { setReply("No text found. Select a region with readable text."); return }
-                showWorkList(draft: result, hindi: hindi, plan: true)
+                switch result {
+                case .cancelled:
+                    setPhase(.standby, "Screen selection cancelled")
+                    setReply("Screen selection cancelled. Ask me to read the screen again when you’re ready.")
+                case .text(let text) where text.isEmpty:
+                    setPhase(.standby, "No readable text found")
+                    setReply("I couldn’t find readable text in the selection. Try selecting the post’s title and details.")
+                case .text(let text):
+                    setPhase(.thinking, "Reading selected text")
+                    if hasHackathonContext || text.localizedCaseInsensitiveContains("hackathon") {
+                        let result = await VoiceIntent.hackathonDetails(from: "Selected screen text:\n\(text)")
+                        reportHackathon(result, fromScreen: true)
+                    } else {
+                        setReply("Screen text read. Review the draft before saving anything.")
+                        showWorkList(draft: text, hindi: hindi, plan: true)
+                        setPhase(.standby, "Screen reading complete")
+                    }
+                }
             } catch {
                 showWindow()
+                setPhase(.standby, "Screen capture failed")
                 setReply("Couldn’t capture the screen. Check Screen & System Audio Recording in System Settings, or use Scan image with a screenshot.")
             }
         }
+    }
+
+    private var hasHackathonContext: Bool {
+        hackathonContextUntil.map { $0 > Date() } ?? false
+    }
+
+    private func openLinkedInSaved() {
+        if hasHackathonContext { hackathonContextUntil = Date().addingTimeInterval(15 * 60) }
+        stop("Microphone paused · opening LinkedIn")
+        let message = "I’ll open your saved posts. Open the post you mean and press Control–Option–Command–P to select its text."
+        say(message)
+        if let url = URL(string: "https://www.linkedin.com/my-items/saved-posts/") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func reportHackathon(_ result: VoiceIntent, fromScreen: Bool = false) {
+        hackathonContextUntil = Date().addingTimeInterval(15 * 60)
+        if case .unavailable = result {
+            say("On-device language understanding is unavailable. You can still review the selected text and add tasks manually.")
+            return
+        }
+        guard case .hackathon(let details?) = result else {
+            say(fromScreen ? "I couldn’t identify one hackathon in that selection. Select the post’s title and deadline."
+                : "Which hackathon? Tell me its name and deadline, or show me the post. I haven’t changed your schedule.")
+            return
+        }
+        hackathonName = details.name
+        guard let cutoff = details.cutoff, cutoff > Date() else {
+            let known = details.deadlineText.isEmpty ? "" : " The source mentions \(details.deadlineText)."
+            say("I found \(details.name).\(known) What’s the upcoming registration or submission cutoff, including the time and time zone?")
+            return
+        }
+        let calendar = Calendar.current
+        let now = Date()
+        proposedHackathonPrep = nil
+        let deadline = DateFormatter.localizedString(from: cutoff, dateStyle: .medium, timeStyle: .short)
+        var draft = [
+            "\(details.name) — verify the stated cutoff of \(deadline) and the eligibility rules",
+            "\(details.name) — review the registration requirements and prepare the application or project outline"
+        ]
+        if hasReadableCalendar {
+            let end = min(cutoff, calendar.date(byAdding: .day, value: 7, to: now) ?? cutoff)
+            let predicate = events.predicateForEvents(withStart: now, end: end, calendars: nil)
+            var busy = events.events(matching: predicate).filter {
+                $0.status != .canceled && $0.availability != .free && $0.endDate > $0.startDate
+            }.map { DateInterval(start: $0.startDate, end: $0.endDate) }
+            busy += sharedPlan()?.openFocus.compactMap(\.interval) ?? []
+            for offset in 0..<7 {
+                guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)),
+                      day < end else { break }
+                if let start = DeskCommand.focusStart(now: now, day: day, busy: busy, calendar: calendar),
+                   start.addingTimeInterval(30 * 60) <= end {
+                    let time = DateFormatter.localizedString(from: start, dateStyle: .medium, timeStyle: .short)
+                    draft.append("\(details.name) — suggested 30-minute prep slot: \(time), available on your calendar")
+                    proposedHackathonPrep = (.init(title: "\(details.name) preparation", start: start, minutes: 30),
+                                              min(start, now.addingTimeInterval(15 * 60)))
+                    break
+                }
+            }
+        }
+        hackathonContextUntil = nil
+        hackathonName = nil
+        let work = draft.joined(separator: "\n")
+        if fromScreen {
+            let next = proposedHackathonPrep == nil ? "" : " Ask me to book the prep slot if you want it on Calendar."
+            setReply("Found \(details.name). Review the proposed work list. No calendar events were changed.\(next)")
+            showWorkList(draft: work, hindi: false, plan: true)
+            setPhase(.standby, "Screen plan ready for review")
+        } else {
+            presentVoiceDraft(work)
+        }
+    }
+
+    private var hasReadableCalendar: Bool {
+        if #available(macOS 14, *) { return EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+        return EKEventStore.authorizationStatus(for: .event) == .authorized
     }
 
     @objc private func scanImage() {
@@ -1310,6 +1428,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         capturingPlan = false
         voicePlanDraft = nil
         pendingCalendarEvent = nil
+        screenCaptureAfterReply = false
         pendingWake = nil
         interpretation?.cancel()
         interpretation = nil
@@ -1365,6 +1484,34 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setHeard(words)
         setPhase(.thinking, "Processing your request")
         let command = DeskCommand.parse(words)
+        if command == .screenPlan || command == .linkedInSaved {
+            if command == .linkedInSaved, words.localizedCaseInsensitiveContains("hackathon") {
+                if !hasHackathonContext { hackathonName = nil }
+                hackathonContextUntil = Date().addingTimeInterval(15 * 60)
+            }
+            handle(command)
+            return
+        }
+        if hasHackathonContext, command == .cancel {
+            hackathonContextUntil = nil
+            hackathonName = nil
+            say("Cancelled the hackathon plan.")
+            return
+        }
+        if command == .bookHackathonPrep { handle(command); return }
+        if VoiceIntent.needsHackathonContext(words) || (hasHackathonContext && command == .unknown) {
+            if !hasHackathonContext { hackathonName = nil }
+            proposedHackathonPrep = nil
+            let source = hackathonName.map { "Previously identified hackathon: \($0)\nUser speech: \(words)" } ?? "User speech: \(words)"
+            setPhase(.thinking, "Checking the hackathon details")
+            interpretation = Task {
+                let result = await VoiceIntent.hackathonDetails(from: source)
+                guard !Task.isCancelled, active, NSApp.isActive else { return }
+                interpretation = nil
+                reportHackathon(result)
+            }
+            return
+        }
         if pendingCalendarEvent != nil {
             switch command {
             case .saveCalendarEvent, .cancel, .stop: handle(command)
@@ -1452,7 +1599,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                     }
                 } else if context == .planDraft {
                     switch command {
-                    case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
+                    case .savePlan, .reviewPlan, .cancel, .stop, .bookHackathonPrep: handle(command)
                     default: say("There’s still a draft open. Would you like to save it or discard it?")
                     }
                 } else {
@@ -1460,11 +1607,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 }
             case .draft(let plan) where context != .planDraft: presentVoiceDraft(plan)
             case .calendarEvent(let draft) where context != .planDraft:
-                pendingCalendarEvent = draft
-                let date = DateFormatter.localizedString(from: draft.start, dateStyle: .full, timeStyle: .short)
-                say("Add \(draft.title) on \(date), for \(draft.minutes) minutes, to your default calendar?")
+                presentCalendarDraft(draft)
             case .calendarDetailsNeeded:
                 say("Tell me the event name, day, and start time together so I can add it to Calendar.")
+            case .hackathon:
+                reportHackathon(intent)
             case .unavailable:
                 say("Natural-language understanding is unavailable. Check Apple Intelligence in System Settings.")
             default:
@@ -1473,6 +1620,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 else { say("I heard you. What would you like me to do with that?") }
             }
         }
+    }
+
+    private func presentCalendarDraft(_ draft: VoiceIntent.CalendarDraft) {
+        pendingCalendarEvent = draft
+        let date = DateFormatter.localizedString(from: draft.start, dateStyle: .full, timeStyle: .short)
+        say("Add \(draft.title) on \(date), for \(draft.minutes) minutes, to your default calendar?")
     }
 
     private func saveCalendarEvent() {
@@ -1556,7 +1709,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         DispatchQueue.main.async { [weak self] in
             guard let self, self.utteranceID == id else { return }
             self.utteranceID = nil
-            guard self.active else { self.setPhase(.standby, "Microphone off"); return }
+            if self.screenCaptureAfterReply {
+                self.screenCaptureAfterReply = false
+                self.captureScreenPlan()
+                return
+            }
+            guard self.active else {
+                self.setPhase(.standby, "Microphone off")
+                self.scheduleWake()
+                return
+            }
             self.setPhase(.waking, "Reopening the microphone")
             let work = DispatchWorkItem { [weak self] in if self?.active == true { self?.beginTurn() } }
             self.wake = work
@@ -1752,7 +1914,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             NSWorkspace.shared.open([url], withApplicationAt: dhun, configuration: .init()) { _, error in
                 if error != nil { DispatchQueue.main.async { self.setReply("Couldn’t open Dhun. Check that it’s installed.") } }
             }
-        case .screenPlan: captureScreenPlan()
+        case .screenPlan:
+            screenCaptureAfterReply = true
+            say("Select the part of your screen you want me to read.")
+        case .linkedInSaved: openLinkedInSaved()
+        case .bookHackathonPrep:
+            guard let proposedHackathonPrep, proposedHackathonPrep.expires > Date() else {
+                say("There’s no current prep slot to book. Ask me to plan around the hackathon first.")
+                return
+            }
+            self.proposedHackathonPrep = nil
+            presentCalendarDraft(proposedHackathonPrep.draft)
         case .voiceControl:
             stop("Microphone off · opening Accessibility")
             setReply("In Accessibility, open Voice Control to click, scroll, and dictate by voice.")
@@ -2063,6 +2235,11 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Hey, bro, manage my work") == .workload)
             precondition(DeskCommand.parse("Plan this.") == .dictatePlan)
             precondition(DeskCommand.parse("Plan from screen") == .screenPlan)
+            precondition(DeskCommand.parse("Could you read my screen?") == .screenPlan)
+            precondition(DeskCommand.parse("Could you see what's on my screen?") == .screenPlan)
+            precondition(DeskCommand.parse("Could you see my last saved post on LinkedIn and adjust for that hackathon?") == .linkedInSaved)
+            precondition(DeskCommand.parse("Book the prep slot") == .bookHackathonPrep)
+            precondition(VoiceIntent.needsHackathonContext("I’m planning to take part in a hackathon. Would you adjust my plan?"))
             precondition(DeskCommand.parse("Open voice control settings") == .voiceControl)
             precondition(DeskCommand.planDraft("Plan this: build a demo, then apply for internships. Then make one contribution.")
                 == "build a demo\napply for internships\nmake one contribution")
