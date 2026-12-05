@@ -11,6 +11,10 @@ enum ImageScan {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        return try read(image, prefersHindi: prefersHindi)
+    }
+
+    static func read(_ image: CGImage, prefersHindi: Bool) throws -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         let languages = try request.supportedRecognitionLanguages()

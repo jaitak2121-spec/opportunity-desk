@@ -11,10 +11,12 @@ final class WakeListener {
     private var cycle: DispatchWorkItem?
     private var listeningID: UUID?
     private var armed = false
+    private let interruptOnly: Bool
     private let onWake: () -> Void
     private let onStatus: (String) -> Void
 
-    init(onWake: @escaping () -> Void, onStatus: @escaping (String) -> Void) {
+    init(interruptOnly: Bool = false, onWake: @escaping () -> Void, onStatus: @escaping (String) -> Void) {
+        self.interruptOnly = interruptOnly
         self.onWake = onWake
         self.onStatus = onStatus
     }
@@ -25,6 +27,10 @@ final class WakeListener {
         let greeting = #"(?i)(?<![\p{L}\p{N}])(?:hey|he|हे)[,\s]+"# + name + #"(?![\p{L}\p{N}])"#
         return text.range(of: bare, options: .regularExpression) != nil ||
             text.range(of: greeting, options: .regularExpression) != nil
+    }
+
+    nonisolated static func interruptMatches(_ text: String) -> Bool {
+        text.range(of: #"(?i)^\s*(?:jeevan|jivan|जीवन|wait)[\s,.!?।]*$"#, options: .regularExpression) != nil
     }
 
     private static func matches(_ transcript: SFTranscription) -> Bool {
@@ -71,7 +77,7 @@ final class WakeListener {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Jeevan", "G One", "Hey G One", "Hey Jeevan"]
+        request.contextualStrings = interruptOnly ? ["Jeevan", "Wait"] : ["Jeevan", "G One", "Hey G One", "Hey Jeevan"]
         let id = UUID()
         self.recognizer = recognizer
         self.request = request
@@ -89,7 +95,8 @@ final class WakeListener {
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.listeningID == id else { return }
-                if let result, Self.matches(result.bestTranscription) {
+                if let result, self.interruptOnly ? Self.interruptMatches(result.bestTranscription.formattedString)
+                                                   : Self.matches(result.bestTranscription) {
                     self.disarm()
                     self.onWake()
                 } else if error != nil {

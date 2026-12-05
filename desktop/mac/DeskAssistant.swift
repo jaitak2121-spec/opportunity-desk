@@ -48,6 +48,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var wakeSuspended = false
     private lazy var wakeListener = WakeListener(onWake: { [weak self] in self?.wakeFromIdle() },
         onStatus: { [weak self] message in self?.setPhase(.standby, message) })
+    private lazy var interruptListener = WakeListener(interruptOnly: true, onWake: { [weak self] in
+        self?.interruptReply()
+    }, onStatus: { _ in })
     private var interpretation: Task<Void, Never>?
     private var active = false
     private var requestingPermission = false
@@ -98,6 +101,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.delegate = self
         let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(rememberScreenSource(_:)),
+                              name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { screenSourceApp = front }
         workspace.addObserver(self, selector: #selector(suspendWake), name: NSWorkspace.willSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(resumeWake), name: NSWorkspace.didWakeNotification, object: nil)
         buildWindow()
@@ -148,6 +155,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     func applicationWillTerminate(_ notification: Notification) {
         wakeListener.disarm()
+        interruptListener.disarm()
         armWakeWork?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         if focusSession != nil { finishFocus(announce: false) }
@@ -167,6 +175,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         wakeFromIdle()
+    }
+
+    @objc private func rememberScreenSource(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            screenSourceApp = app
+        }
     }
 
     private func wakeFromIdle() {
@@ -758,6 +773,59 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
+    private func readLinkedInPost() {
+        guard #available(macOS 14.0, *) else {
+            say("Reading an open browser window by voice requires macOS 14 or later.")
+            return
+        }
+        guard let app = screenSourceApp, !app.isTerminated, ScreenPlan.isBrowser(app.bundleIdentifier) else {
+            say("Open the LinkedIn post in your browser, then call me and ask me to read this post.")
+            return
+        }
+        guard CGPreflightScreenCaptureAccess() else {
+            say("Enable screen recording for G One in Privacy and Security, then ask me to read the post again.")
+            return
+        }
+        pendingCalendarEvent = nil
+        voicePlanDraft = nil
+        capturingPlan = false
+        pending = nil
+        pendingFocus = nil
+        projectLink = nil
+        proposedHackathonPrep = nil
+        hackathonName = nil
+        hackathonDeadlineEvidence = nil
+        hackathonContextUntil = nil
+        setPhase(.thinking, "Reading the browser window on this Mac")
+        let processID = app.processIdentifier
+        let hindi = settings.string(forKey: "speechLanguage") == "hi-IN"
+        interpretation?.cancel()
+        interpretation = Task {
+            let scan = Task.detached(priority: .userInitiated) {
+                try await ScreenPlan.browserText(processID: processID, prefersHindi: hindi)
+            }
+            let text = await withTaskCancellationHandler(operation: {
+                try? await scan.value
+            }, onCancel: { scan.cancel() })
+            guard !Task.isCancelled, active, NSApp.isActive else { return }
+            guard let text, !text.isEmpty else {
+                interpretation = nil
+                say("I couldn’t read the browser window. Open the post, expand its text, and try again.")
+                return
+            }
+            // The selected browser window is read once. Only the on-device extractor gets its text.
+            let result = await VoiceIntent.hackathonDetails(from: "Selected screen text:\n\(text)")
+            guard !Task.isCancelled, active, NSApp.isActive else { return }
+            interpretation = nil
+            switch result {
+            case .hackathon(nil):
+                say("I couldn’t identify one hackathon in that window. Open the individual post and expand its text, then ask again.")
+            default:
+                reportHackathon(result)
+            }
+        }
+    }
+
     private var hasHackathonContext: Bool {
         hackathonContextUntil.map { $0 > Date() } ?? false
     }
@@ -765,7 +833,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func openLinkedInSaved() {
         if hasHackathonContext { hackathonContextUntil = Date().addingTimeInterval(15 * 60) }
         stop("Microphone paused · opening LinkedIn")
-        let message = "I’ll open your saved posts. Open the post you mean and press Control–Option–Command–P to select its text."
+        let message = "I’ll open your saved posts. Open the individual post, then call me and ask me to read this post."
         say(message)
         if let url = URL(string: "https://www.linkedin.com/my-items/saved-posts/") {
             NSWorkspace.shared.open(url)
@@ -834,7 +902,15 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showWorkList(draft: work, hindi: false, plan: true)
             setPhase(.standby, "Screen plan ready for review")
         } else {
-            presentVoiceDraft(work)
+            let availability: String
+            if proposedHackathonPrep != nil {
+                availability = "You can ask me to book that slot."
+            } else if hasReadableCalendar {
+                availability = "I didn’t find an available thirty-minute slot in the next seven days before the cutoff."
+            } else {
+                availability = "I need Calendar access to find a free slot. Ask me to check your schedule to grant access."
+            }
+            presentVoiceDraft(work, followUp: availability)
         }
     }
 
@@ -1448,6 +1524,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         request.shouldReportPartialResults = true
         request.contextualStrings = ["Hey G One", "Hey Jeevan", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
                                      "plan this", "manage my work", "start my next task", "plan from screen",
+                                     "read this LinkedIn post", "fit it into my schedule", "book that prep slot",
                                      "update my plan", "save plan", "save and share plan", "review plan", "cancel plan", "on Dhun",
                                      "go to sleep", "goodbye",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
@@ -1546,6 +1623,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         wake?.cancel()
         wake = nil
         stopCapture()
+        interruptListener.disarm()
         utteranceID = nil
         speaker.stopSpeaking(at: .immediate)
         setListenButton(active: false)
@@ -1584,6 +1662,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setPhase(.thinking, "Processing your request")
         if let question = GeminiAdvice.question(in: words) { askGemini(question); return }
         let command = DeskCommand.parse(words)
+        if command == .readLinkedInPost { readLinkedInPost(); return }
         if command == .screenPlan || command == .linkedInSaved {
             if command == .linkedInSaved, words.localizedCaseInsensitiveContains("hackathon") {
                 if !hasHackathonContext { hackathonName = nil }
@@ -1675,7 +1754,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         handle(command, hindi: DeskCommand.casualHindi(words) != nil || DeskCommand.hindiNote(words))
     }
 
-    private func presentVoiceDraft(_ plan: String) {
+    private func presentVoiceDraft(_ plan: String, followUp: String = "") {
         pending = nil
         pendingFocus = nil
         projectLink = nil
@@ -1685,7 +1764,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         } else {
             voicePlanDraft = plan
             let tasks = plan.split(separator: "\n").map(String.init).joined(separator: ". ")
-            say("I have \(tasks). Would you like me to save it, review it, or discard it?")
+            let next = followUp.isEmpty ? "" : " " + followUp
+            say("I have \(tasks).\(next) Would you like me to save it, review it, or discard it?")
         }
     }
 
@@ -1788,6 +1868,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func say(_ message: String) {
+        interruptListener.disarm()
         stopCapture()
         wake?.cancel()
         wake = nil
@@ -1799,14 +1880,33 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ?? AVSpeechSynthesisVoice(language: "en-US")
         utteranceID = ObjectIdentifier(line)
         if speaker.isSpeaking { speaker.stopSpeaking(at: .immediate) }
+        canInterruptReply = active && !voiceTest && !requestingPermission &&
+            message.range(of: #"(?i)\b(?:jeevan|jivan|wait)\b|जीवन"#, options: .regularExpression) == nil
         speaker.speak(line)
+    }
+
+    private var canInterruptReply = false
+
+    private func interruptReply() {
+        guard active, NSApp.isActive, canInterruptReply, utteranceID != nil else { return }
+        // The interruption can only stop playback; the next turn still verifies the speaker.
+        canInterruptReply = false
+        utteranceID = nil
+        screenCaptureAfterReply = false
+        speaker.stopSpeaking(at: .immediate)
+        beginTurn()
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.utteranceID == id else { return }
-            self.setPhase(.speaking, "Microphone paused during reply")
+            if self.canInterruptReply {
+                self.setPhase(.speaking, "Say “Jeevan” or “wait” to interrupt")
+                self.interruptListener.arm()
+            } else {
+                self.setPhase(.speaking, "Microphone paused during reply")
+            }
         }
     }
 
@@ -1814,6 +1914,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let id = ObjectIdentifier(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.utteranceID == id else { return }
+            self.interruptListener.disarm()
             self.utteranceID = nil
             if self.screenCaptureAfterReply {
                 self.screenCaptureAfterReply = false
@@ -1828,7 +1929,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             self.setPhase(.waking, "Reopening the microphone")
             let work = DispatchWorkItem { [weak self] in if self?.active == true { self?.beginTurn() } }
             self.wake = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
     }
 
@@ -2023,6 +2124,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .screenPlan:
             screenCaptureAfterReply = true
             say("Select the part of your screen you want me to read.")
+        case .readLinkedInPost: readLinkedInPost()
         case .linkedInSaved: openLinkedInSaved()
         case .bookHackathonPrep:
             guard let proposedHackathonPrep, proposedHackathonPrep.expires > Date() else {
@@ -2347,6 +2449,13 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Plan from screen") == .screenPlan)
             precondition(DeskCommand.parse("Could you read my screen?") == .screenPlan)
             precondition(DeskCommand.parse("Could you see what's on my screen?") == .screenPlan)
+            precondition(DeskCommand.parse("Read this LinkedIn post and fit it into my schedule") == .readLinkedInPost)
+            precondition(DeskCommand.parse("Read this post and tell me when I can prepare") == .readLinkedInPost)
+            precondition(DeskCommand.parse("Don’t read this LinkedIn post") != .readLinkedInPost)
+            precondition(WakeListener.interruptMatches("Wait."))
+            precondition(WakeListener.interruptMatches("Jeevan"))
+            precondition(!WakeListener.interruptMatches("I can wait a moment"))
+            precondition(ScreenPlan.isBrowser("com.google.Chrome") && !ScreenPlan.isBrowser("com.apple.mail"))
             precondition(DeskCommand.parse("Could you see my last saved post on LinkedIn and adjust for that hackathon?") == .linkedInSaved)
             precondition(DeskCommand.parse("Book the prep slot") == .bookHackathonPrep)
             precondition(VoiceIntent.needsHackathonContext("I’m planning to take part in a hackathon. Would you adjust my plan?"))

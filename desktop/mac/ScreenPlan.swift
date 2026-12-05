@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ScreenCaptureKit
 
 @MainActor
 final class ScreenPlanHotKey {
@@ -39,6 +40,35 @@ final class ScreenPlanHotKey {
 
 enum ScreenPlan {
     enum Selection { case cancelled, text(String) }
+
+    static func isBrowser(_ bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return ["com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "org.mozilla.firefox",
+                "com.brave.Browser", "company.thebrowser.Browser", "com.operasoftware.Opera",
+                "com.vivaldi.Vivaldi"].contains(bundleID)
+    }
+
+    @available(macOS 14.0, *)
+    static func browserText(processID: pid_t, prefersHindi: Bool) async throws -> String? {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let candidates = content.windows.filter {
+            $0.owningApplication?.processID == processID && $0.isOnScreen && $0.windowLayer == 0 &&
+                $0.frame.width >= 320 && $0.frame.height >= 240
+        }
+        let ordered = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        let ids = ordered.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+        guard let window = ids.lazy.compactMap({ id in candidates.first { $0.windowID == id } }).first else { return nil }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        let scale = min(2, 3000 / max(window.frame.width, window.frame.height))
+        config.width = Int(window.frame.width * scale)
+        config.height = Int(window.frame.height * scale)
+        config.showsCursor = false
+        try Task.checkCancellation()
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        try Task.checkCancellation()
+        return try ImageScan.read(image, prefersHindi: prefersHindi)
+    }
 
     static func selectedText(prefersHindi: Bool) throws -> Selection {
         let files = FileManager.default

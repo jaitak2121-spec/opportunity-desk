@@ -4,7 +4,7 @@ enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
     case saveCalendarEvent
-    case linkedInSaved
+    case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
     case playDhun(String)
 
@@ -91,6 +91,13 @@ enum DeskCommand: Equatable {
         let text = withoutGreeting(input)
         let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".!?।"))
+        let captureRequested = lower.range(of: #"\b(?:read|see|look at|check|scan|capture)\b"#, options: .regularExpression) != nil
+        let negative = lower.range(of: #"\b(?:don['’]t|do not|never|without)\b"#, options: .regularExpression) != nil
+        if captureRequested && !negative &&
+            (lower.range(of: #"\b(?:this|the open|the current|the visible)\s+(?:linkedin\s+)?post\b"#, options: .regularExpression) != nil ||
+             (lower.contains("linkedin") && lower.contains("post") && !lower.contains("saved"))) {
+            return .readLinkedInPost
+        }
         if lower.contains("linkedin"), lower.contains("saved"), lower.contains("post"),
            lower.range(of: #"(?i)\b(?:see|read|open|check|look|find|use|show)\b"#, options: .regularExpression) != nil {
             return .linkedInSaved
