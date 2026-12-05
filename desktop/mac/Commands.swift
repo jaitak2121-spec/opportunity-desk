@@ -2,6 +2,7 @@ import Foundation
 
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
+    case savePlan(share: Bool), reviewPlan
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
@@ -65,7 +66,7 @@ enum DeskCommand: Equatable {
 
     static func planDraft(_ words: String, continuing: Bool = false) -> String {
         var text = withoutGreeting(words)
-        let prefix = #"(?i)^(?:plan this|turn this into a plan|ये प्लान बना दो|ye plan bana do)(?:\s*[:;,।-]\s*|\s+)"#
+        let prefix = #"(?i)^(?:plan this|turn this into a plan|update my plan|add to my plan|ये प्लान बना दो|ye plan bana do)(?:\s*[:;,।-]\s*|\s+)"#
         if let range = text.range(of: prefix, options: .regularExpression) { text.removeSubrange(range) }
         else if !continuing { return "" }
         let separators = #"(?i)[\n;।]+|(?<=[.!?])\s+(?:(?:and then|then|after that|aur phir|phir)\s+)?|[, ]+\b(?:and then|then|after that|aur phir|phir)\s+|\s+(?:और फिर|फिर)\s+"#
@@ -89,7 +90,10 @@ enum DeskCommand: Equatable {
         case "what is today", "what's the date", "what is the date", "date": return .date
         case "manage my work", "show my workload", "what should i tackle next", "काम का प्लान दिखाओ", "kaam ka plan dikhao": return .workload
         case "start my next task", "start next task": return .nextTask
-        case "plan this", "turn this into a plan", "ये प्लान बना दो", "ye plan bana do": return .dictatePlan
+        case "plan this", "turn this into a plan", "update my plan", "add to my plan", "ये प्लान बना दो", "ye plan bana do": return .dictatePlan
+        case "save plan", "confirm plan", "प्लान सेव करो", "plan save karo": return .savePlan(share: false)
+        case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
+        case "review plan", "show plan draft": return .reviewPlan
         case "plan from screen", "capture my screen": return .screenPlan
         case "open voice control settings", "show voice control settings": return .voiceControl
         case "start my day", "morning brief", "morning briefing": return .morning
@@ -110,7 +114,7 @@ enum DeskCommand: Equatable {
         case "open my notes", "show my notes", "show voice notes", "search my notes", "search notes",
              "मेरे नोट दिखाओ", "mere notes dikhao": return .findNotes("")
         case "confirm shortcut": return .confirmShortcut
-        case "cancel", "cancel shortcut", "never mind": return .cancel
+        case "cancel", "cancel plan", "प्लान रद्द करो", "plan cancel karo", "cancel shortcut", "never mind": return .cancel
         default: break
         }
         for prefix in ["continue my ", "continue "] where lower.hasPrefix(prefix) {

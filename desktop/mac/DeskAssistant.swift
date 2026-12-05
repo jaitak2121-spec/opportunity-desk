@@ -43,6 +43,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var timeout: Timer?
     private var silence: Timer?
     private var wake: DispatchWorkItem?
+    private var pendingWake: UUID?
     private var active = false
     private var requestingPermission = false
     private var calendarRequest: UUID?
@@ -71,6 +72,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var scanningImage = false
     private var screenPlanHotKey: ScreenPlanHotKey?
     private var capturingPlan = false
+    private var voicePlanDraft: String?
     private var noteRequest: UUID?
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
@@ -94,6 +96,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        if pendingWake != nil {
+            pendingWake = nil
+            startListening(wakeResponse: true)
+        }
         checkForUpdate()
     }
 
@@ -138,7 +144,17 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setReply("Enable the vocal shortcut in Voice setup, then try again.")
             return
         }
-        startListening(wakeResponse: true)
+        if NSApp.isActive {
+            startListening(wakeResponse: true)
+        } else {
+            let activation = UUID()
+            pendingWake = activation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.pendingWake == activation else { return }
+                self.pendingWake = nil
+                self.setReply("Bring G One to the front, then say “Hey G One” again or click Start listening.")
+            }
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -523,16 +539,18 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         return try? DeskPlan.read(URL(fileURLWithPath: path))
     }
 
-    private func shareMacPlan(_ text: String) {
+    private func shareMacPlan(_ text: String, aloud: Bool = false) {
         guard let path = settings.string(forKey: "sharedPlan") else { return }
         let file = URL(fileURLWithPath: path)
         setReply("Updating the shared plan…")
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { try DeskPlan.publishWorkList(text, to: file) }.value
-                setReply("Mac work list shared. On Android, choose Refresh linked plan.")
+                let message = "Mac work list shared. On Android, choose Refresh linked plan."
+                if aloud && active { say(message) } else { setReply(message) }
             } catch {
-                setReply("Your work list is saved on this Mac. Check the shared file and try sharing again.")
+                let message = "Your work list is saved on this Mac. Check the shared file and try sharing again."
+                if aloud && active { say(message) } else { setReply(message) }
             }
         }
     }
@@ -690,12 +708,33 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let edited = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty && edited.isEmpty { return }
         let next = draft.isEmpty || existing.isEmpty ? edited : existing + "\n" + edited
-        guard next.utf16.count <= 20_000 else { setReply("Keep the work list under 20,000 characters."); return }
-        settings.set(next, forKey: "workList")
+        guard storeWorkList(next) else { setReply("Keep the work list under 20,000 characters."); return }
         if choice == .alertThirdButtonReturn { shareMacPlan(next); return }
         if plan { showWorkload(); return }
         let message = hindi ? "हो गया। काम आपकी लिस्ट में सेव हैं।" : "Work list saved."
         if hindi { say(message) } else { setReply(message) }
+    }
+
+    private func storeWorkList(_ text: String) -> Bool {
+        guard text.utf16.count <= 20_000 else { return false }
+        settings.set(text, forKey: "workList")
+        return true
+    }
+
+    private func saveVoicePlan(share: Bool) {
+        guard let draft = voicePlanDraft else { say("Say update my plan to start a draft."); return }
+        guard !share || settings.string(forKey: "sharedPlan") != nil else {
+            say("Link your phone to share this plan, or say save plan to keep it on this Mac.")
+            return
+        }
+        let existing = settings.string(forKey: "workList") ?? ""
+        let next = existing.isEmpty ? draft : existing + "\n" + draft
+        guard storeWorkList(next) else {
+            say("The work list is full. Say review plan to shorten the draft.")
+            return
+        }
+        voicePlanDraft = nil
+        if share { shareMacPlan(next, aloud: true) } else { say("Plan saved to your Mac work list.") }
     }
 
     private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false, hindi: Bool = false) {
@@ -934,6 +973,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 pending = nil
                 pendingFocus = nil
                 projectLink = nil
+                voicePlanDraft = nil
                 say(OwnerVoice.installed ? "I couldn’t match that voice. Try a longer command."
                     : "Voice matching needs its local runtime. Reinstall it or remove the profile in Voice setup.")
                 return
@@ -1025,8 +1065,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = offline
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
+        request.contextualStrings = ["Hey G One", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
                                      "plan this", "manage my work", "start my next task", "plan from screen",
+                                     "update my plan", "save plan", "save and share plan", "review plan", "cancel plan",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1102,6 +1143,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         active = false
         voiceTest = false
         capturingPlan = false
+        voicePlanDraft = nil
+        pendingWake = nil
         requestingPermission = false
         calendarRequest = nil
         noteRequest = nil
@@ -1144,12 +1187,33 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setHeard(words)
         setPhase(.thinking, "Processing your request")
         let command = DeskCommand.parse(words)
+        if voicePlanDraft != nil {
+            switch command {
+            case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
+            default: say("Say save plan, review plan, or cancel plan. Say save and share plan to update your linked phone.")
+            }
+            return
+        }
         let continuing = capturingPlan
         capturingPlan = false
-        let plan = command == .stop || command == .cancel ? "" : DeskCommand.planDraft(words, continuing: continuing)
+        let plan: String
+        switch command {
+        case .stop, .cancel, .savePlan, .reviewPlan: plan = ""
+        default: plan = DeskCommand.planDraft(words, continuing: continuing)
+        }
         if !plan.isEmpty {
-            stop("Microphone off")
-            showWorkList(draft: plan, hindi: false, plan: true)
+            pending = nil
+            pendingFocus = nil
+            projectLink = nil
+            if plan.utf16.count > 1000 {
+                stop("Microphone off")
+                showWorkList(draft: plan, hindi: false, plan: true)
+            } else {
+                voicePlanDraft = plan
+                let tasks = plan.split(separator: "\n").map(String.init).joined(separator: ". ")
+                let sharing = settings.string(forKey: "sharedPlan") == nil ? "" : " Or say save and share plan."
+                say("Your draft. \(tasks). Say save plan, review plan, or cancel plan.\(sharing)")
+            }
             return
         }
         let draft = DeskCommand.taskDraft(words)
@@ -1378,7 +1442,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .nextTask: prepareNextTask()
         case .dictatePlan:
             capturingPlan = true
-            say("Tell me your plan. When you’re done, pause and I’ll show it for review.")
+            say("Tell me what to add to your plan. I’ll read it back before saving.")
+        case .savePlan(let share): saveVoicePlan(share: share)
+        case .reviewPlan:
+            guard let draft = voicePlanDraft else { say("Say update my plan to start a draft."); return }
+            stop("Microphone off")
+            showWorkList(draft: draft, hindi: false, plan: true)
         case .screenPlan: captureScreenPlan()
         case .voiceControl:
             stop("Microphone off · opening Accessibility")
@@ -1448,7 +1517,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             guard let request = pending, request.1 > Date(), !runningShortcut else { pending = nil; say("There’s no shortcut waiting for confirmation."); return }
             pending = nil
             requireOwner("allow the approved Shortcut to run") { self.runShortcut(request.0) }
-        case .cancel: pending = nil; say("Cancelled.")
+        case .cancel: pending = nil; voicePlanDraft = nil; say("Cancelled.")
         case .unknown: say("I didn’t recognize that command. Say help for the list.")
         }
     }
@@ -1580,6 +1649,12 @@ enum DeskAssistantApp {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--self-test") {
             precondition(DeskCommand.parse("Hey, bro, आज क्या करना है भाई?") == .today)
+            precondition(DeskCommand.parse("Hey G One, update my plan") == .dictatePlan)
+            precondition(DeskCommand.planDraft("Hey G One, update my plan: draft a demo, then apply") == "draft a demo\napply")
+            precondition(DeskCommand.parse("Save plan") == .savePlan(share: false))
+            precondition(DeskCommand.parse("Save and share plan") == .savePlan(share: true))
+            precondition(DeskCommand.parse("Review plan") == .reviewPlan)
+            precondition(DeskCommand.parse("Cancel plan") == .cancel)
             precondition(DeskCommand.casualHindi("अच्छा, week ka plan batao") == .week)
             precondition(DeskCommand.casualHindi("हाँ, फोकस शुरू करो।") == .confirmFocus)
             precondition(DeskCommand.casualHindi("हाँ") == nil)
