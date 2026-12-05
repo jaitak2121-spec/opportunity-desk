@@ -103,6 +103,14 @@ The ZIP is locally signed and has no Apple Developer ID notarization. If macOS b
 3. On Android, open **Desk settings → Remote laptop**, enter the laptop's RustDesk ID, and tap **Connect in RustDesk**. You can also open **Connect phone / laptop → Control laptop from phone** or ask G One “Connect to my laptop.”
 4. Approve the connection or authenticate in RustDesk. Opportunity Desk only stores the laptop ID locally. RustDesk handles authentication and the remote session.
 
+## Optional Gemini advice
+
+On Mac, open **Voice setup → Gemini setup**. On Android, open **Talk to G One → Gemini setup**. Enter your [Google AI Studio API key](https://aistudio.google.com/apikey) on each device where you want to use Gemini. Keys are stored in macOS Keychain or encrypted with Android Keystore and are excluded from handoff. You can remove a key from the same screen.
+
+Say or type **“Ask Gemini: Help me prepare for an astronomy hackathon in four hours.”** Jeevan sends the question text to Google. It does not attach audio, screenshots, voice profiles, notes, calendar data, or previous conversations. Leave the key blank for local operation. Gemini advice requires internet and is separate from desktop actions and source-verified web research. Google's unpaid tier may use submitted text and responses to improve its services. Keep private information out of questions you choose to send to Google. [Google’s Gemini API terms](https://ai.google.dev/gemini-api/terms#data-use-unpaid)
+
+To connect your devices, use **Desk settings → Connect phone / laptop** on Android and **Connect phone** on Mac. Export the handoff on Android and link the same file on both devices, using a storage provider that can keep the same file available to Android and Finder. To see your Mac tasks on Android, use **Share Mac work list** on Mac, then **Refresh linked plan** on Android. For voice notes, link the same private folder separately under **Voice notes** on each device.
+
 ## Web research setup
 
 Hands-free voice and notes work separately from web research. To enable web research, run the private server included in the desktop ZIP (or `desktop/research_server.py` from the repository). It requires Python 3.9+ and an [OpenAI API key](https://developers.openai.com/api/docs/quickstart) with API usage enabled.

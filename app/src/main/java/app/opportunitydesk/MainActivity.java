@@ -2760,6 +2760,10 @@ public final class MainActivity extends Activity {
             speech.stopHandsFree("Voice paused for research setup.");
             showResearchSetup();
         });
+        if (!microphoneTest) addButton(content, "Gemini setup", false, () -> {
+            speech.stopHandsFree("Voice paused for Gemini setup.");
+            showGeminiSetup();
+        });
         dialog.show();
         dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         interruptSpeech = () -> {
@@ -2954,6 +2958,11 @@ public final class MainActivity extends Activity {
         void handle(String words, boolean spoken) {
             if (researching) return;
             String prompt = AssistantCommand.withoutGreeting(words);
+            String cloudQuestion = GeminiAdvice.question(prompt);
+            if (cloudQuestion != null) {
+                askGemini(cloudQuestion, spoken);
+                return;
+            }
             String casual = CasualHindi.command(prompt);
             reset(spoken ? "Question recognized." : "");
             if (prompt.isEmpty()) {
@@ -3282,6 +3291,47 @@ public final class MainActivity extends Activity {
             if (spoken || handsFree) voice.speak(message, this::nextTurn);
         }
 
+        void askGemini(String prompt, boolean spoken) {
+            if (researching) return;
+            reset("Preparing Gemini question…");
+            if (prompt.isEmpty() || prompt.length() > 2_000) {
+                turn(new AssistantReply("Say “Ask Gemini” followed by a question of up to 2,000 characters.",
+                    null, null), spoken);
+                return;
+            }
+            String key;
+            try {
+                key = ResearchClient.loadSecret(MainActivity.this, GeminiAdvice.SECRET);
+            } catch (Exception error) {
+                key = "";
+            }
+            if (key.isEmpty()) {
+                stopHandsFree("Gemini is optional.");
+                turn(new AssistantReply("Add your own Gemini API key to ask Gemini for advice.",
+                    "Open Gemini setup", MainActivity.this::showGeminiSetup), spoken);
+                return;
+            }
+            String apiKey = key;
+            researching = true;
+            speak.setEnabled(false);
+            status("Asking Gemini…");
+            new Thread(() -> {
+                String response;
+                try {
+                    response = GeminiAdvice.answer(prompt, apiKey);
+                } catch (Exception error) {
+                    response = "Gemini is unavailable. Check your internet connection and Gemini key, then try again.";
+                }
+                String reply = response;
+                runOnUiThread(() -> {
+                    researching = false;
+                    if (!dialog.isShowing() || isDestroyed()) return;
+                    reset("Gemini request finished.");
+                    turn(new AssistantReply(reply, null, null), spoken);
+                });
+            }, "desk-gemini").start();
+        }
+
         void research(String prompt, boolean spoken) {
             if (researching) return;
             reset("Preparing web research…");
@@ -3511,6 +3561,37 @@ public final class MainActivity extends Activity {
         if (results.getChildCount() == 0) addText(results,
             rows.length() == 0 ? "Say “Remember this” followed by a note to save it here." : "No matching voice notes.",
             16, MUTED, false);
+    }
+
+    private void showGeminiSetup() {
+        LinearLayout content = dialogBody();
+        addText(content, "Gemini is optional. Say or type “Ask Gemini” followed by your question to send that text to Google. Gemini gives advice and cannot access your apps or change your schedule.", 16, INK, false);
+        EditText key = field(content, "Gemini API key", "");
+        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        var prefs = DeskData.prefs(this);
+        AlertDialog dialog = formDialog("Gemini setup", content);
+        if (prefs.contains("geminiToken")) {
+            addButton(content, "Remove Gemini key", false, () -> {
+                prefs.edit().remove("geminiToken").remove("geminiIv").apply();
+                dialog.dismiss();
+            });
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String secret = value(key);
+            if (!GeminiAdvice.validKey(secret)) {
+                key.setError("Enter a valid Gemini API key.");
+                return;
+            }
+            try {
+                var edit = prefs.edit();
+                ResearchClient.storeSecret(edit, GeminiAdvice.SECRET, secret);
+                edit.apply();
+                dialog.dismiss();
+                Toast.makeText(this, "Gemini key saved on this phone.", Toast.LENGTH_SHORT).show();
+            } catch (Exception error) {
+                key.setError("Couldn’t secure the key on this phone.");
+            }
+        });
     }
 
     private void showResearchSetup() {

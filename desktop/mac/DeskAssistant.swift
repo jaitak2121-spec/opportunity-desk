@@ -1110,6 +1110,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Owner voice")
         alert.addButton(withTitle: "Focus routine")
+        alert.addButton(withTitle: "Gemini setup")
         let choice = alert.runModal()
         guard choice != .alertThirdButtonReturn else { return }
         settings.set(locales[max(0, language.indexOfSelectedItem)], forKey: "speechLanguage")
@@ -1129,6 +1130,55 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showOwnerVoice()
         } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 2 {
             showFocusSetup()
+        } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 3 {
+            showGeminiSetup()
+        }
+    }
+
+    private func showGeminiSetup() {
+        let alert = NSAlert()
+        alert.messageText = "Gemini setup"
+        alert.informativeText = """
+            Gemini is optional. Saying “Ask Gemini” sends only the following text to Google. Use it for advice and brainstorming; it cannot see your apps or change your schedule.
+            """
+        let key = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        key.placeholderString = "Gemini API key"
+        alert.accessoryView = key
+        alert.window.initialFirstResponder = key
+        alert.addButton(withTitle: "Save key")
+        alert.addButton(withTitle: "Cancel")
+        if GeminiAdvice.key() != nil { alert.addButton(withTitle: "Remove key") }
+        let choice = alert.runModal()
+        let success: Bool
+        if choice == .alertFirstButtonReturn {
+            let value = key.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard GeminiAdvice.validKey(value) else { setReply("Enter a valid Gemini API key."); return }
+            success = GeminiAdvice.saveKey(value)
+        } else if choice == .alertThirdButtonReturn {
+            success = GeminiAdvice.saveKey(nil)
+        } else {
+            return
+        }
+        setReply(success ? (choice == .alertFirstButtonReturn ? "Gemini key saved in Keychain." : "Gemini key removed.")
+            : "Could not update the Gemini key in Keychain.")
+    }
+
+    private func askGemini(_ question: String) {
+        guard !question.isEmpty, question.utf16.count <= 2_000 else {
+            say("Say “Ask Gemini” followed by a question of up to two thousand characters.")
+            return
+        }
+        guard let key = GeminiAdvice.key() else {
+            say("Add your Gemini API key under Voice setup, then say “Ask Gemini” with your question.")
+            return
+        }
+        setPhase(.thinking, "Asking Gemini")
+        interpretation?.cancel()
+        interpretation = Task {
+            let reply = try? await GeminiAdvice.answer(question, key: key)
+            guard !Task.isCancelled, active, NSApp.isActive else { return }
+            interpretation = nil
+            say(reply ?? "Gemini is unavailable. Check your internet connection and Gemini key, then try again.")
         }
     }
 
@@ -1532,6 +1582,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func runTurn(_ words: String) {
         setHeard(words)
         setPhase(.thinking, "Processing your request")
+        if let question = GeminiAdvice.question(in: words) { askGemini(question); return }
         let command = DeskCommand.parse(words)
         if command == .screenPlan || command == .linkedInSaved {
             if command == .linkedInSaved, words.localizedCaseInsensitiveContains("hackathon") {
@@ -2198,6 +2249,10 @@ enum DeskAssistantApp {
             precondition(!WakeListener.matches("Jeevan works tomorrow"))
             precondition(DeskCommand.parse("Goodbye.") == .stop)
             precondition(DeskCommand.parse("Go to sleep.") == .stop)
+            precondition(GeminiAdvice.question(in: "Jeevan, ask Gemini: Help with my plan") == "Help with my plan")
+            precondition(GeminiAdvice.question(in: "What can I ask Gemini?") == nil)
+            let geminiFixture = Data(#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"internal"},{"text":"Which event?"}]}}]}"#.utf8)
+            precondition((try? GeminiAdvice.decode(geminiFixture)) == "Which event?")
             precondition(VoiceIntent.route("saveEvent", detail: "", context: .none) == .clarify)
             precondition(VoiceIntent.route("saveEvent", detail: "", context: .calendarConfirmation) == .command(.saveCalendarEvent))
             precondition(VoiceIntent.CalendarDraft.parse(title: "Practice", localStart: "2099-02-30 14:30", minutes: 30) == nil)

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -311,4 +312,94 @@ enum VoiceIntent: Equatable {
         }
     }
     #endif
+}
+
+enum GeminiAdvice {
+    private static let keychainItem: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "Opportunity Desk Gemini",
+        kSecAttrAccount as String: "api-key"
+    ]
+    private static let instructions = """
+        You are Jeevan's advisory mode. Reply naturally in the user's language, including Hindi or Hinglish.
+        Be concise and practical. If a name, deadline, or other important detail is missing, ask a focused
+        follow-up before giving a specific plan. You cannot see their screen or calendar, browse the web,
+        save anything, or execute actions. Never claim that you did. Do not invent deadlines or availability.
+        """
+
+    static func question(in speech: String) -> String? {
+        guard let prefix = speech.range(of: #"(?i)^\s*(?:(?:(?:hey\s+)?jeevan)[,\s]+)?ask\s+gemini\b[\s,:.!?]*"#,
+                                        options: .regularExpression) else { return nil }
+        return speech[prefix.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func validKey(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9_-]{16,256}$"#, options: .regularExpression) != nil
+    }
+
+    static func key() -> String? {
+        var item = keychainItem
+        item[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func saveKey(_ key: String?) -> Bool {
+        guard let key else {
+            let status = SecItemDelete(keychainItem as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(key.utf8)
+        let update = [kSecValueData as String: data]
+        let status = SecItemUpdate(keychainItem as CFDictionary, update as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        var item = keychainItem
+        item[kSecValueData as String] = data
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static func answer(_ question: String, key: String) async throws -> String {
+        let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")!
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "systemInstruction": ["parts": [["text": instructions]]],
+            "contents": [["role": "user", "parts": [["text": question]]]],
+            "generationConfig": ["maxOutputTokens": 1500]
+        ])
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 256 * 1024 else {
+            throw URLError(.badServerResponse)
+        }
+        return try decode(data)
+    }
+
+    static func decode(_ data: Data) throws -> String {
+        struct Part: Decodable { let text: String?; let thought: Bool? }
+        struct Content: Decodable { let parts: [Part] }
+        struct Candidate: Decodable { let content: Content? }
+        struct Reply: Decodable { let candidates: [Candidate]? }
+        let response = try JSONDecoder().decode(Reply.self, from: data)
+        let parts = response.candidates?.first?.content?.parts ?? []
+        let text = parts.filter { $0.thought != true }.compactMap(\.text).joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw URLError(.cannotParseResponse) }
+        return String(text.prefix(3_000))
+    }
 }

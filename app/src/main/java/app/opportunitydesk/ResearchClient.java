@@ -47,28 +47,37 @@ final class ResearchClient {
     }
 
     static void save(Context context, Config config) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key());
-        byte[] encrypted = cipher.doFinal(config.token().getBytes(StandardCharsets.UTF_8));
-        var edit = DeskData.prefs(context).edit();
-        edit.putString("researchEndpoint", config.endpoint())
-            .putString("researchIv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
-            .putString("researchToken", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply();
+        var edit = DeskData.prefs(context).edit().putString("researchEndpoint", config.endpoint());
+        storeSecret(edit, "research", config.token());
+        edit.apply();
     }
 
     static Config load(Context context) throws Exception {
-        var prefs = DeskData.prefs(context);
-        String endpoint = prefs.getString("researchEndpoint", "");
-        if (endpoint.isEmpty()) return null;
-        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        byte[] iv = Base64.decode(prefs.getString("researchIv", ""), Base64.NO_WRAP);
-        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
-        byte[] token = cipher.doFinal(Base64.decode(prefs.getString("researchToken", ""), Base64.NO_WRAP));
-        return new Config(endpoint, new String(token, StandardCharsets.UTF_8));
+        String endpoint = DeskData.prefs(context).getString("researchEndpoint", "");
+        return endpoint.isEmpty() ? null : new Config(endpoint, loadSecret(context, "research"));
     }
 
     static void clear(Context context) {
         DeskData.prefs(context).edit().remove("researchEndpoint").remove("researchIv").remove("researchToken").apply();
+    }
+
+    static void storeSecret(android.content.SharedPreferences.Editor edit, String prefix, String secret) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key());
+        byte[] encrypted = cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8));
+        edit.putString(prefix + "Iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+            .putString(prefix + "Token", Base64.encodeToString(encrypted, Base64.NO_WRAP));
+    }
+
+    static String loadSecret(Context context, String prefix) throws Exception {
+        var prefs = DeskData.prefs(context);
+        String encrypted = prefs.getString(prefix + "Token", "");
+        if (encrypted.isEmpty()) return "";
+        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        byte[] iv = Base64.decode(prefs.getString(prefix + "Iv", ""), Base64.NO_WRAP);
+        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
+        byte[] secret = cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP));
+        return new String(secret, StandardCharsets.UTF_8);
     }
 
     private static SecretKey key() throws Exception {
