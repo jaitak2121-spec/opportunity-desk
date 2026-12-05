@@ -1200,7 +1200,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                         self.requestingPermission = false
                         guard allowed else { self.stop("Allow Microphone in Privacy & Security settings."); return }
                         if wakeResponse && NSApp.isActive {
-                            self.say(self.settings.string(forKey: "speechLanguage") == "hi-IN" ? "हाँ, बोलो।" : "I’m here.")
+                            self.say("Hmm?")
                         } else {
                             self.beginTurn()
                         }
@@ -1714,7 +1714,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             } else {
                 setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
             }
-        case .ready: say("I’m listening.")
+        case .ready: say("Hmm?")
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
