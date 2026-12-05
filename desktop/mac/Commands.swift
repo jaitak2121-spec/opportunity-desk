@@ -2,14 +2,21 @@ import Foundation
 
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
-    case savePlan(share: Bool), reviewPlan
+    case savePlan(share: Bool), reviewPlan, ready
     case playDhun(String)
+
+    var availableToGuest: Bool {
+        switch self {
+        case .playDhun, .time, .date, .help, .stop, .ready: return true
+        default: return false
+        }
+    }
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
     private static func withoutGreeting(_ words: String) -> String {
         words.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^hey[, ]+(?:bro|(?:g|gee)[. -]*(?:one|1))(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)^hey[, ]+(?:bro|(?:g|gee)[. -]*(?:one|1)|jeevan|jivan|जीवन)(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
     }
 
     static func casualHindi(_ words: String) -> Self? {
@@ -86,7 +93,8 @@ enum DeskCommand: Equatable {
         }
         switch lower {
         case "stop", "stop listening", "go to sleep", "end voice session": return .stop
-        case "", "help", "what can you do", "show commands": return .help
+        case "", "g one", "gee one", "jeevan", "jivan", "जीवन": return .ready
+        case "help", "what can you do", "show commands": return .help
         case "what time is it", "tell me the time", "time": return .time
         case "what is today", "what's the date", "what is the date", "date": return .date
         case "manage my work", "show my workload", "what should i tackle next", "काम का प्लान दिखाओ", "kaam ka plan dikhao": return .workload

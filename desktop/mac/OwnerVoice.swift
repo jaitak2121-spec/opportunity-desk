@@ -32,10 +32,12 @@ enum OwnerVoice {
         manager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Opportunity Desk/Voice", isDirectory: true)
     }
     private static var profileURL: URL { directory.appendingPathComponent("profile-v1.json") }
+    private static var guestURL: URL { directory.appendingPathComponent("guest-profiles-v1.json") }
     private static var python: URL { directory.appendingPathComponent("runtime/bin/python") }
     private static var model: URL { directory.appendingPathComponent("model.onnx") }
 
     static var enabled: Bool { manager.fileExists(atPath: profileURL.path) }
+    static var hasGuestProfiles: Bool { manager.fileExists(atPath: guestURL.path) }
     static var installed: Bool { manager.isExecutableFile(atPath: python.path) && manager.fileExists(atPath: model.path) }
 
     static func load() throws -> [[Double]] {
@@ -50,6 +52,34 @@ enum OwnerVoice {
     }
 
     static func remove() throws { try manager.removeItem(at: profileURL) }
+
+    struct Guest: Codable {
+        let name: String
+        let embeddings: [[Double]]
+    }
+
+    static func guests() throws -> [Guest] {
+        guard hasGuestProfiles else { return [] }
+        return try JSONDecoder().decode([Guest].self, from: Data(contentsOf: guestURL))
+    }
+
+    static func storeGuests(_ guests: [Guest]) throws {
+        if guests.isEmpty {
+            if hasGuestProfiles { try manager.removeItem(at: guestURL) }
+            return
+        }
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(guests).write(to: guestURL, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: guestURL.path)
+    }
+
+    enum Speaker: Equatable { case owner, guest, unknown }
+
+    static func identify(_ sample: [Double], owner: [[Double]], guests: [Guest]) -> Speaker {
+        if guests.contains(where: { matches(sample, profile: $0.embeddings) }) { return .guest }
+        return matches(sample, profile: owner) ? .owner : .unknown
+    }
 
     static func embedding(_ audio: VoiceCapture) -> [Double]? {
         let samples = audio.samples()

@@ -53,6 +53,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var ownerContext: LAContext?
     private var ownerRequest: UUID?
     private var ownerSamples: [[Double]]?
+    private var enrollingGuest: String?
     private var voiceCapture: VoiceCapture?
     private var verification: UUID?
     private var pendingFocus: (DeskPlan.Project?, Date)?
@@ -928,19 +929,70 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ? "Record three short sentences. Only voice embeddings stay on this Mac. Voice matching can make mistakes and can be fooled by recordings."
             : "Run Install Voice Matching from the Mac download first. It installs the local model and runtime."
         alert.addButton(withTitle: OwnerVoice.installed ? "Enroll voice" : "Close")
-        if OwnerVoice.enabled { alert.addButton(withTitle: "Remove voice profile") }
         alert.addButton(withTitle: "Cancel")
+        if OwnerVoice.enabled || OwnerVoice.hasGuestProfiles {
+            alert.addButton(withTitle: "Guest voices")
+        }
+        if OwnerVoice.enabled { alert.addButton(withTitle: "Remove voice profile") }
         let result = alert.runModal()
         if result == .alertFirstButtonReturn, OwnerVoice.installed {
             requireOwner("enroll a voice profile") {
-                self.ownerSamples = []
-                self.setReply("Sample 1 of 3. Say a full sentence in your normal voice, such as “Help me plan my week and make time for my project.”")
-                self.startListening()
+                self.beginEnrollment()
             }
-        } else if result == .alertSecondButtonReturn, OwnerVoice.enabled {
+        } else if result == .alertThirdButtonReturn {
+            showGuestVoices()
+        } else if result.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1, OwnerVoice.enabled {
             requireOwner("remove the voice profile") {
                 do { try OwnerVoice.remove(); self.setReply("Voice profile removed.") }
                 catch { self.setReply("The voice profile couldn’t be removed.") }
+            }
+        }
+    }
+
+    private func beginEnrollment(guest: String? = nil) {
+        ownerSamples = []
+        enrollingGuest = guest
+        let instruction = "Sample 1 of 3. Say a full sentence in your normal voice, such as “Help me plan my week and make time for my project.”"
+        setReply(guest.map { "\($0), \(instruction)" } ?? instruction)
+        startListening()
+    }
+
+    private func showGuestVoices() {
+        guard let guests = try? OwnerVoice.guests() else { setReply("Couldn’t open guest voices."); return }
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
+        picker.addItems(withTitles: guests.map(\.name))
+        let alert = NSAlert()
+        alert.messageText = "Guest voices"
+        alert.informativeText = "Guests can play music in Dhun and ask the time or date. Your plan, notes, and Mac shortcuts stay restricted to your owner voice."
+        if !guests.isEmpty { alert.accessoryView = picker }
+        alert.addButton(withTitle: "Add guest")
+        alert.buttons[0].isEnabled = OwnerVoice.installed && OwnerVoice.enabled && guests.count < 5
+        alert.addButton(withTitle: "Done")
+        if !guests.isEmpty { alert.addButton(withTitle: "Remove selected guest") }
+        let choice = alert.runModal()
+        if choice == .alertFirstButtonReturn {
+            let add = NSAlert()
+            add.messageText = "Add a guest voice"
+            add.informativeText = "Give this profile a name. The guest will say three sentences after you authenticate."
+            let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            nameField.placeholderString = "Guest name"
+            add.accessoryView = nameField
+            add.window.initialFirstResponder = nameField
+            add.addButton(withTitle: "Continue")
+            add.addButton(withTitle: "Cancel")
+            guard add.runModal() == .alertFirstButtonReturn else { return }
+            let name = String(nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            guard !name.isEmpty, !guests.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                setReply("Enter a name that isn’t already in Guest voices."); return
+            }
+            requireOwner("enroll a guest voice") { self.beginEnrollment(guest: name) }
+        } else if choice == .alertThirdButtonReturn, guests.indices.contains(picker.indexOfSelectedItem) {
+            let selected = guests[picker.indexOfSelectedItem]
+            requireOwner("remove the selected guest voice") {
+                do {
+                    try OwnerVoice.storeGuests(OwnerVoice.guests().filter { $0.name != selected.name })
+                    self.setReply("Guest voice removed.")
+                } catch { self.setReply("The guest voice couldn’t be removed.") }
             }
         }
     }
@@ -963,17 +1015,43 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                     ownerSamples = enrolled
                     say("Sample \(enrolled.count + 1) of 3. Say another full sentence, such as “Remind me to finish my portfolio before Friday evening.”")
                 } else {
+                    let guest = enrollingGuest
                     stop("Microphone off")
-                    do { try OwnerVoice.store(enrolled); setReply("Owner voice is on. Start listening to try it.") }
-                    catch { setReply("The voice profile couldn’t be saved.") }
+                    do {
+                        if let guest {
+                            let existing = try OwnerVoice.guests()
+                            let owner = try OwnerVoice.load()
+                            guard existing.count < 5, enrolled.allSatisfy({
+                                OwnerVoice.identify($0, owner: owner, guests: existing) == .unknown
+                            }) else { setReply("That voice matches an existing profile or the guest list is full."); return }
+                            try OwnerVoice.storeGuests(existing + [.init(name: guest, embeddings: enrolled)])
+                            setReply("\(guest)’s guest voice is ready.")
+                        } else {
+                            try OwnerVoice.store(enrolled)
+                            setReply("Owner voice is on. Start listening to try it.")
+                        }
+                    } catch { setReply("The voice profile couldn’t be saved.") }
                 }
                 return
             }
-            guard let sample, let profile = try? OwnerVoice.load(), OwnerVoice.matches(sample, profile: profile) else {
+            let speaker = sample.map {
+                OwnerVoice.identify($0, owner: (try? OwnerVoice.load()) ?? [], guests: (try? OwnerVoice.guests()) ?? [])
+            } ?? .unknown
+            if speaker != .owner {
                 pending = nil
                 pendingFocus = nil
                 projectLink = nil
                 voicePlanDraft = nil
+                capturingPlan = false
+            }
+            if speaker == .guest {
+                let command = DeskCommand.parse(words)
+                setHeard(words)
+                if command.availableToGuest { handle(command) }
+                else { say("Guest voices can play music in Dhun or ask the time or date.") }
+                return
+            }
+            guard speaker == .owner else {
                 say(OwnerVoice.installed ? "I couldn’t match that voice. Try a longer command."
                     : "Voice matching needs its local runtime. Reinstall it or remove the profile in Voice setup.")
                 return
@@ -1055,7 +1133,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             stop("Speech engine unavailable. Try another English language in Voice setup."); return
         }
         let offline = recognizer.supportsOnDeviceRecognition
-        let localVoice = ownerSamples != nil || OwnerVoice.enabled
+        let localVoice = ownerSamples != nil || OwnerVoice.enabled || OwnerVoice.hasGuestProfiles
         guard offline || (!localVoice && settings.bool(forKey: "appleSpeechAllowed")) else {
             stop("Offline speech is unavailable for this language. Try another language or check your Mac’s speech settings."); return
         }
@@ -1065,7 +1143,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = offline
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Hey G One", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
+        request.contextualStrings = ["Hey G One", "Hey Jeevan", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
                                      "plan this", "manage my work", "start my next task", "plan from screen",
                                      "update my plan", "save plan", "save and share plan", "review plan", "cancel plan", "on Dhun",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
@@ -1152,6 +1230,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         pendingFocus = nil
         projectLink = nil
         ownerSamples = nil
+        enrollingGuest = nil
         verification = nil
         ownerContext?.invalidate()
         ownerContext = nil
@@ -1198,7 +1277,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         capturingPlan = false
         let plan: String
         switch command {
-        case .stop, .cancel, .savePlan, .reviewPlan: plan = ""
+        case .stop, .cancel, .savePlan, .reviewPlan, .ready: plan = ""
         default: plan = DeskCommand.planDraft(words, continuing: continuing)
         }
         if !plan.isEmpty {
@@ -1424,6 +1503,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func handle(_ command: DeskCommand, hindi: Bool = false) {
         switch command {
         case .stop: stop("Microphone off"); setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
+        case .ready: say("I’m listening.")
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
@@ -1667,6 +1747,11 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Save and share plan") == .savePlan(share: true))
             precondition(DeskCommand.parse("Review plan") == .reviewPlan)
             precondition(DeskCommand.parse("Cancel plan") == .cancel)
+            precondition(DeskCommand.parse("Jeevan") == .ready)
+            precondition(DeskCommand.parse("Hey Jeevan, plan my week") == .week)
+            precondition(DeskCommand.playDhun("Kesariya").availableToGuest)
+            precondition(!DeskCommand.savePlan(share: true).availableToGuest)
+            precondition(!DeskCommand.shortcut("Focus").availableToGuest)
             precondition(DeskCommand.parse("Hey G One, play Kesariya by Arijit Singh on Dhun.") == .playDhun("Kesariya by Arijit Singh"))
             precondition(DeskCommand.dhunPlaybackURL(song: "A+B & बारिश")?.absoluteString.contains("A%2BB%20%26") == true)
             precondition(DeskCommand.dhunPlaybackURL(song: "https://example.com") == nil)
