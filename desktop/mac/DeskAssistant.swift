@@ -57,6 +57,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var requestingPermission = false
     private var calendarRequest: UUID?
     private var voiceTest = false
+    private var temporaryVoiceTimer: Timer?
     private var transcript = ""
     private var pending: (String, Date)?
     private var ownerContext: LAContext?
@@ -96,6 +97,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var noteRequest: UUID?
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
+    private let temporaryVoiceLabel = NSTextField(labelWithString: "Temporary session · Voice matching off")
     private let updateTitle = NSTextField(labelWithString: "")
     private let updateBanner = NSView()
     private lazy var listen = NSButton(title: "Start listening", target: self, action: #selector(toggleListening))
@@ -431,7 +433,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         updateBanner.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
         updateBanner.isHidden = availableUpdate == nil
         approveVoice.isHidden = true
-        let workspace = NSStackView(views: [top, updateBanner, stage, heard, approveVoice, responseArea])
+        temporaryVoiceLabel.isHidden = true
+        temporaryVoiceLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let workspace = NSStackView(views: [top, updateBanner, temporaryVoiceLabel, stage, heard, approveVoice, responseArea])
         workspace.orientation = .vertical
         workspace.alignment = .leading
         workspace.spacing = 15
@@ -1267,7 +1271,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         alert.addButton(withTitle: "Owner voice")
         alert.addButton(withTitle: "Focus routine")
         alert.addButton(withTitle: "Gemini setup")
+        alert.addButton(withTitle: "Temporary voice session")
         let choice = alert.runModal()
+        if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 4 {
+            startTemporaryVoiceSession()
+            return
+        }
         guard choice != .alertThirdButtonReturn else { return }
         settings.set(locales[max(0, language.indexOfSelectedItem)], forKey: "speechLanguage")
         settings.set(String(name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)), forKey: "preferredName")
@@ -1288,6 +1297,28 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showFocusSetup()
         } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 3 {
             showGeminiSetup()
+        }
+    }
+
+    private func startTemporaryVoiceSession() {
+        let review = NSAlert()
+        review.messageText = "Start a temporary voice session?"
+        review.informativeText = "Anyone near this Mac can give supported voice commands during this session. Speech recognition stays on this Mac. The session ends after 10 minutes, when you click Stop listening, or when Jeevan loses focus."
+        review.addButton(withTitle: "Authenticate and listen")
+        review.addButton(withTitle: "Cancel")
+        guard review.runModal() == .alertFirstButtonReturn else { return }
+        requireOwner("start a temporary voice session without voice matching") { [weak self] in
+            guard let self, NSApp.isActive, !self.active else { return }
+            self.temporaryVoiceTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.temporaryVoiceTimer != nil else { return }
+                    self.stop("Temporary voice session ended")
+                    self.setReply("Temporary voice session ended. Start listening to use your saved voice profile.")
+                }
+            }
+            self.temporaryVoiceLabel.isHidden = false
+            self.setReply("Temporary voice session started. Say a command, such as “Plan my week.”")
+            self.startListening()
         }
     }
 
@@ -1632,7 +1663,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
         let offline = recognizer.supportsOnDeviceRecognition
         let localVoice = ownerSamples != nil || OwnerVoice.enabled || OwnerVoice.hasGuestProfiles
-        guard offline || (!localVoice && settings.bool(forKey: "appleSpeechAllowed")) else {
+        let temporarySession = temporaryVoiceTimer != nil
+        guard offline || (!temporarySession && !localVoice && settings.bool(forKey: "appleSpeechAllowed")) else {
             stop("Offline speech is unavailable for this language. Try another language or check your Mac’s speech settings."); return
         }
         let input = audio.inputNode
@@ -1655,7 +1687,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let id = UUID()
         turnID = id
         transcript = ""
-        let capture = !voiceTest && localVoice ? VoiceCapture(rate: format.sampleRate) : nil
+        let capture = !voiceTest && !temporarySession && localVoice ? VoiceCapture(rate: format.sampleRate) : nil
         voiceCapture = capture
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             capture?.append(buffer)
@@ -1718,6 +1750,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func stop(_ message: String) {
+        temporaryVoiceTimer?.invalidate()
+        temporaryVoiceTimer = nil
+        temporaryVoiceLabel.isHidden = true
         active = false
         voiceTest = false
         capturingPlan = false
