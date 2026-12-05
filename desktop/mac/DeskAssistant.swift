@@ -80,6 +80,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var screenSourceApp: NSRunningApplication?
     private var hackathonContextUntil: Date?
     private var hackathonName: String?
+    private var hackathonDeadlineEvidence: String?
     private var proposedHackathonPrep: (draft: VoiceIntent.CalendarDraft, expires: Date)?
     private var screenPlanHotKey: ScreenPlanHotKey?
     private var capturingPlan = false
@@ -302,6 +303,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let scan = NSButton(title: "Scan image", target: self, action: #selector(scanImage))
         scan.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
         scan.imagePosition = .imageLeading
+        let pastePost = NSButton(title: "Paste a post", target: self, action: #selector(pasteHackathonPost))
+        pastePost.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
+        pastePost.imagePosition = .imageLeading
         let workload = NSButton(title: "Workload manager", target: self, action: #selector(showWorkload))
         workload.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: nil)
         workload.imagePosition = .imageLeading
@@ -312,7 +316,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, work, notes, workload, capture, scan, attach] {
+        for item in [plan, week, progress, work, notes, workload, capture, pastePost, scan, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -321,7 +325,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, listen, workload, plan, week, notes, work, progress, capture, scan, attach])
+        let rail = NSStackView(views: [symbol, title, listen, workload, plan, week, notes, work, progress, capture, pastePost, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
@@ -329,6 +333,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.setCustomSpacing(17, after: listen)
         rail.setCustomSpacing(4, after: workload)
         rail.setCustomSpacing(4, after: capture)
+        rail.setCustomSpacing(4, after: pastePost)
         rail.setCustomSpacing(4, after: plan)
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
@@ -767,7 +772,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
     }
 
-    private func reportHackathon(_ result: VoiceIntent, fromScreen: Bool = false) {
+    private func reportHackathon(_ result: VoiceIntent, fromScreen: Bool = false, confirmedYear: Int? = nil) {
         hackathonContextUntil = Date().addingTimeInterval(15 * 60)
         if case .unavailable = result {
             say("On-device language understanding is unavailable. You can still review the selected text and add tasks manually.")
@@ -779,9 +784,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         hackathonName = details.name
-        guard let cutoff = details.cutoff, cutoff > Date() else {
+        hackathonDeadlineEvidence = details.deadlineText
+        let suppliedCutoff = confirmedYear.flatMap { VoiceIntent.hackathonCutoff(details.deadlineText, spoken: false, confirmedYear: $0) }
+        guard let cutoff = details.cutoff ?? suppliedCutoff, cutoff > Date() else {
             let known = details.deadlineText.isEmpty ? "" : " The source mentions \(details.deadlineText)."
-            say("I found \(details.name).\(known) What’s the upcoming registration or submission cutoff, including the time and time zone?")
+            let localYear = Calendar.current.component(.year, from: Date())
+            let missingYearOnly = details.cutoff == nil && confirmedYear == nil &&
+                VoiceIntent.hackathonCutoff(details.deadlineText, spoken: false, confirmedYear: localYear) != nil
+            say("I found \(details.name).\(known) " + (missingYearOnly
+                ? "What year is that deadline?"
+                : "What’s the upcoming registration or submission cutoff, including the time and time zone?"))
             return
         }
         let calendar = Calendar.current
@@ -814,6 +826,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
         hackathonContextUntil = nil
         hackathonName = nil
+        hackathonDeadlineEvidence = nil
         let work = draft.joined(separator: "\n")
         if fromScreen {
             let next = proposedHackathonPrep == nil ? "" : " Ask me to book the prep slot if you want it on Calendar."
@@ -822,6 +835,42 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             setPhase(.standby, "Screen plan ready for review")
         } else {
             presentVoiceDraft(work)
+        }
+    }
+
+    @objc private func pasteHackathonPost() {
+        guard !scanningImage else { return }
+        stop("Microphone paused · paste a post")
+        let alert = NSAlert()
+        alert.messageText = "Paste a hackathon post"
+        alert.informativeText = "Paste the title and deadline from the post. Add the year only if you’ve verified it."
+        let post = NSTextField(wrappingLabelWithString: "")
+        post.isEditable = true
+        post.isBezeled = true
+        post.setAccessibilityLabel("Hackathon post text")
+        let year = NSTextField()
+        year.placeholderString = "Confirmed year (optional)"
+        year.setAccessibilityLabel("Confirmed year")
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 145))
+        post.frame = NSRect(x: 0, y: 38, width: 420, height: 105)
+        year.frame = NSRect(x: 0, y: 0, width: 220, height: 26)
+        box.addSubview(post)
+        box.addSubview(year)
+        alert.accessoryView = box
+        alert.window.initialFirstResponder = post
+        alert.addButton(withTitle: "Read post")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = post.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { setReply("Paste the post’s title and deadline first."); return }
+        let supplied = VoiceIntent.confirmedHackathonYear(year.stringValue)
+        scanningImage = true
+        wakeListener.disarm()
+        setPhase(.thinking, "Reading the pasted post")
+        Task {
+            defer { scanningImage = false; scheduleWake() }
+            let result = await VoiceIntent.hackathonDetails(from: "Selected screen text:\n\(text)")
+            reportHackathon(result, fromScreen: true, confirmedYear: supplied)
         }
     }
 
@@ -1495,7 +1544,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if hasHackathonContext, command == .cancel {
             hackathonContextUntil = nil
             hackathonName = nil
+            hackathonDeadlineEvidence = nil
             say("Cancelled the hackathon plan.")
+            return
+        }
+        if hasHackathonContext, let name = hackathonName, let evidence = hackathonDeadlineEvidence,
+           let year = VoiceIntent.confirmedHackathonYear(words) {
+            reportHackathon(.hackathon(.init(name: name, cutoff: nil, deadlineText: evidence)), confirmedYear: year)
             return
         }
         if command == .bookHackathonPrep { handle(command); return }
@@ -2240,6 +2295,8 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Could you see my last saved post on LinkedIn and adjust for that hackathon?") == .linkedInSaved)
             precondition(DeskCommand.parse("Book the prep slot") == .bookHackathonPrep)
             precondition(VoiceIntent.needsHackathonContext("I’m planning to take part in a hackathon. Would you adjust my plan?"))
+            precondition(VoiceIntent.confirmedHackathonYear("It’s in 2026.".replacingOccurrences(of: "’", with: "'")) == 2026)
+            precondition(VoiceIntent.confirmedHackathonYear("not 2026") == nil)
             precondition(DeskCommand.parse("Open voice control settings") == .voiceControl)
             precondition(DeskCommand.planDraft("Plan this: build a demo, then apply for internships. Then make one contribution.")
                 == "build a demo\napply for internships\nmake one contribution")

@@ -35,7 +35,7 @@ enum VoiceIntent: Equatable {
         let deadlineText: String
     }
 
-    static func hackathonCutoff(_ evidence: String, spoken: Bool, now: Date = Date(),
+    static func hackathonCutoff(_ evidence: String, spoken: Bool, confirmedYear: Int? = nil, now: Date = Date(),
                                 localZone: TimeZone = .current) -> Date? {
         let text = evidence.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"(?i)\b(a|p)\.m\."#, with: "$1m", options: .regularExpression)
@@ -81,6 +81,14 @@ enum VoiceIntent: Equatable {
                 formatter.dateFormat = format
                 return formatter.date(from: date)
             }.first
+        } else if let confirmedYear, (2000...2100).contains(confirmedYear),
+                  let range = text.range(of: #"(?i)\b(?:\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2})\b"#,
+                                              options: .regularExpression) {
+            let date = "\(text[range]) \(confirmedYear)"
+            day = ["d MMMM yyyy", "d MMM yyyy", "MMMM d yyyy", "MMM d yyyy"].compactMap { format -> Date? in
+                formatter.dateFormat = format
+                return formatter.date(from: date)
+            }.first
         } else if spoken && text.range(of: #"(?i)\btomorrow\b"#, options: .regularExpression) != nil {
             day = calendar.date(byAdding: .day, value: 1, to: now)
         } else if spoken && text.range(of: #"(?i)\btoday\b"#, options: .regularExpression) != nil {
@@ -95,6 +103,16 @@ enum VoiceIntent: Equatable {
               calendar.isDate(date, inSameDayAs: day), calendar.component(.hour, from: date) == hour,
               calendar.component(.minute, from: date) == minute else { return nil }
         return date
+    }
+
+    static func confirmedHackathonYear(_ words: String, now: Date = Date(), calendar: Calendar = .current) -> Int? {
+        let text = words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["this year", "it's this year", "it is this year", "yes this year"].contains(text) {
+            return calendar.component(.year, from: now)
+        }
+        guard text.range(of: #"^(?:(?:yes|in|it is|it's|the year is|the year is in|it's in|it is in)[, ]+)?20\d{2}$"#,
+                         options: .regularExpression) != nil else { return nil }
+        return Int(text.suffix(4))
     }
 
     static func needsHackathonContext(_ words: String) -> Bool {
