@@ -65,6 +65,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var enrollingGuest: String?
     private var voiceCapture: VoiceCapture?
     private var verification: UUID?
+    private var rejectedCommand: String?
     private var pendingFocus: (DeskPlan.Project?, Date)?
     private var projectLink: (URL, Date)?
     private var focusTimer: Timer?
@@ -78,6 +79,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let status = NSTextField(wrappingLabelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
     private let reply = NSTextView()
+    private lazy var approveVoice = NSButton(title: "Review command and authenticate", target: self,
+                                           action: #selector(approveRejectedCommand))
     private var availableUpdate: AppUpdate?
     private var scanningImage = false
     private var screenCaptureAfterReply = false
@@ -427,7 +430,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         updateBanner.layer?.cornerRadius = 11
         updateBanner.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
         updateBanner.isHidden = availableUpdate == nil
-        let workspace = NSStackView(views: [top, updateBanner, stage, heard, responseArea])
+        approveVoice.isHidden = true
+        let workspace = NSStackView(views: [top, updateBanner, stage, heard, approveVoice, responseArea])
         workspace.orientation = .vertical
         workspace.alignment = .leading
         workspace.spacing = 15
@@ -1454,7 +1458,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         verification = id
         setPhase(.thinking, "Checking your voice on this Mac")
         Task {
-            let sample = await Task.detached(priority: .userInitiated) { OwnerVoice.embedding(audio) }.value
+            let result = await Task.detached(priority: .userInitiated) { OwnerVoice.embedding(audio) }.value
+            let sample = try? result.get()
             guard verification == id, active, NSApp.isActive else { return }
             verification = nil
             if var enrolled = ownerSamples {
@@ -1505,12 +1510,50 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 return
             }
             guard speaker == .owner else {
-                say(OwnerVoice.installed ? "I couldn’t match that voice. Try a longer command."
-                    : "Voice matching needs its local runtime. Reinstall it or remove the profile in Voice setup.")
+                rejectedCommand = words
+                approveVoice.isHidden = false
+                switch result {
+                case .failure(.insufficientSpeech):
+                    say("I heard the words, but there wasn’t enough clear speech to check your voice. Try a full sentence or review the command and authenticate.")
+                case .failure(.runtimeUnavailable):
+                    say("The on-device voice checker couldn’t run. You can review the command and authenticate, or reinstall Voice Matching.")
+                case .success:
+                    say("Your voice didn’t match the saved profile. You can review the command and authenticate, or re-enroll in Voice setup.")
+                }
                 return
             }
             runTurn(words)
         }
+    }
+
+    @objc private func approveRejectedCommand() {
+        guard active, NSApp.isActive, let words = rejectedCommand else { return }
+        clearRejectedCommand()
+        stopCapture()
+        interruptListener.disarm()
+        wake?.cancel()
+        wake = nil
+        utteranceID = nil
+        speaker.stopSpeaking(at: .immediate)
+        let review = NSAlert()
+        review.messageText = "Approve this voice command?"
+        review.informativeText = words
+        review.addButton(withTitle: "Authenticate")
+        review.addButton(withTitle: "Cancel")
+        guard review.runModal() == .alertFirstButtonReturn else {
+            if active { beginTurn() }
+            return
+        }
+        setPhase(.thinking, "Waiting for Mac authentication")
+        requireOwner("approve this one voice command") {
+            guard self.active, NSApp.isActive else { return }
+            self.runTurn(words)
+        }
+    }
+
+    private func clearRejectedCommand() {
+        rejectedCommand = nil
+        approveVoice.isHidden = true
     }
 
     private func showFocusSetup() {
@@ -1693,6 +1736,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         ownerSamples = nil
         enrollingGuest = nil
         verification = nil
+        clearRejectedCommand()
         ownerContext?.invalidate()
         ownerContext = nil
         ownerRequest = nil
@@ -1708,6 +1752,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func finishTurn(_ spoken: String) {
+        clearRejectedCommand()
         let words = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
         let audio = voiceCapture
         stopCapture()

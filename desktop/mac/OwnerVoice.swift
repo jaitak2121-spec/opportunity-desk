@@ -13,14 +13,16 @@ final class VoiceCapture: @unchecked Sendable {
         guard let input = buffer.floatChannelData?[0] else { return }
         lock.lock()
         defer { lock.unlock() }
-        let count = min(Int(buffer.frameLength), sampleRate * 12 - data.count / MemoryLayout<Float>.size)
-        if count > 0 { data.append(UnsafeBufferPointer(start: input, count: count)) }
+        data.append(UnsafeBufferPointer(start: input, count: Int(buffer.frameLength)))
+        let window = sampleRate * 12 * MemoryLayout<Float>.size
+        // Compact in batches so a late command is retained without copying on every audio callback.
+        if data.count > window * 2 { data = Data(data.suffix(window)) }
     }
 
     func samples() -> Data {
         lock.lock()
         defer { lock.unlock() }
-        return data
+        return Data(data.suffix(sampleRate * 12 * MemoryLayout<Float>.size))
     }
 }
 
@@ -81,10 +83,18 @@ enum OwnerVoice {
         return matches(sample, profile: owner) ? .owner : .unknown
     }
 
-    static func embedding(_ audio: VoiceCapture) -> [Double]? {
+    enum EmbeddingFailure: Error {
+        case insufficientSpeech, runtimeUnavailable
+    }
+
+    static func embedding(_ audio: VoiceCapture) -> Result<[Double], EmbeddingFailure> {
         let samples = audio.samples()
-        guard samples.count >= audio.sampleRate * 4 * 2, installed,
-              let helper = Bundle.main.url(forResource: "speaker_embedding", withExtension: "py") else { return nil }
+        guard samples.count >= audio.sampleRate * MemoryLayout<Float>.size * 3 / 5 else {
+            return .failure(.insufficientSpeech)
+        }
+        guard installed, let helper = Bundle.main.url(forResource: "speaker_embedding", withExtension: "py") else {
+            return .failure(.runtimeUnavailable)
+        }
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -99,12 +109,15 @@ enum OwnerVoice {
             try input.fileHandleForWriting.close()
             let reply = try output.fileHandleForReading.readToEnd() ?? Data()
             process.waitUntilExit()
-            guard process.terminationStatus == 0, reply.count <= 16_384 else { return nil }
-            return try JSONDecoder().decode([Double].self, from: reply)
+            if process.terminationStatus == 2 { return .failure(.insufficientSpeech) }
+            guard process.terminationStatus == 0, reply.count <= 16_384 else { return .failure(.runtimeUnavailable) }
+            let embedding = try JSONDecoder().decode([Double].self, from: reply)
+            guard embedding.count == 192, score(embedding, embedding) > 0 else { return .failure(.runtimeUnavailable) }
+            return .success(embedding)
         } catch {
             try? input.fileHandleForWriting.close()
             if process.isRunning { process.terminate() }
-            return nil
+            return .failure(.runtimeUnavailable)
         }
     }
 
