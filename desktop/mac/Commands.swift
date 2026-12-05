@@ -3,6 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
+    case saveCalendarEvent
     case playDhun(String)
 
     var availableToGuest: Bool {
@@ -92,7 +93,7 @@ enum DeskCommand: Equatable {
             String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         switch lower {
-        case "stop", "stop listening", "go to sleep", "end voice session": return .stop
+        case "stop", "stop listening", "go to sleep", "goodbye", "good bye", "bye", "end voice session": return .stop
         case "", "g one", "gee one", "jeevan", "jivan", "जीवन": return .ready
         case "help", "what can you do", "show commands": return .help
         case "what time is it", "tell me the time", "time": return .time
@@ -103,6 +104,7 @@ enum DeskCommand: Equatable {
         case "save plan", "confirm plan", "प्लान सेव करो", "plan save karo": return .savePlan(share: false)
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
+        case "save the event", "add the event", "confirm event": return .saveCalendarEvent
         case "plan from screen", "capture my screen": return .screenPlan
         case "open voice control settings", "show voice control settings": return .voiceControl
         case "start my day", "morning brief", "morning briefing": return .morning

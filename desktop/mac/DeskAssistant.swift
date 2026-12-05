@@ -44,6 +44,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var silence: Timer?
     private var wake: DispatchWorkItem?
     private var pendingWake: UUID?
+    private var armWakeWork: DispatchWorkItem?
+    private var wakeSuspended = false
+    private lazy var wakeListener = WakeListener(onWake: { [weak self] in self?.wakeFromIdle() },
+        onStatus: { [weak self] message in self?.setPhase(.standby, message) })
     private var interpretation: Task<Void, Never>?
     private var active = false
     private var requestingPermission = false
@@ -75,6 +79,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var screenPlanHotKey: ScreenPlanHotKey?
     private var capturingPlan = false
     private var voicePlanDraft: String?
+    private var pendingCalendarEvent: VoiceIntent.CalendarDraft?
     private var noteRequest: UUID?
     private var checkingUpdate = false
     private var nextUpdateCheck: TimeInterval = 0
@@ -86,6 +91,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.delegate = self
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(suspendWake), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(resumeWake), name: NSWorkspace.didWakeNotification, object: nil)
         buildWindow()
         showWindow()
         screenPlanHotKey = ScreenPlanHotKey { [weak self] in self?.captureScreenPlan() }
@@ -95,6 +103,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             settings.set(true, forKey: "voiceSetupSeen")
             showSetup()
         }
+        scheduleWake()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -103,6 +112,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             startListening(wakeResponse: true)
         }
         checkForUpdate()
+        scheduleWake()
     }
 
     private func checkForUpdate() {
@@ -131,21 +141,33 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wakeListener.disarm()
+        armWakeWork?.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         if focusSession != nil { finishFocus(announce: false) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()
+        scheduleWake()
         return true
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard urls.contains(where: DeskCommand.isVoiceURL) else { return }
-        showWindow()
         guard settings.bool(forKey: "vocalShortcutAllowed") else {
+            showWindow()
             setReply("Enable the vocal shortcut in Voice setup, then try again.")
             return
         }
+        wakeFromIdle()
+    }
+
+    private func wakeFromIdle() {
+        guard !active, !requestingPermission, NSApp.modalWindow == nil else { return }
+        armWakeWork?.cancel()
+        wakeListener.disarm()
+        showWindow()
         if NSApp.isActive {
             startListening(wakeResponse: true)
         } else {
@@ -154,18 +176,52 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self, self.pendingWake == activation else { return }
                 self.pendingWake = nil
-                self.setReply("Bring G One to the front, then say “Hey G One” again or click Start listening.")
+                self.setReply("Bring G One to the front, then say “Jeevan” again or click Start listening.")
+                self.scheduleWake()
             }
         }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        if !requestingPermission { stop("Microphone off · window inactive") }
+        if active && !requestingPermission { stop("Microphone off · window inactive") }
+        else { scheduleWake() }
     }
 
-    func windowWillClose(_ notification: Notification) { stop("Microphone off") }
+    func windowWillClose(_ notification: Notification) {
+        wakeListener.disarm()
+        stop("Microphone off")
+    }
     func windowDidMiniaturize(_ notification: Notification) { stop("Microphone off · window minimized") }
-    func applicationDidHide(_ notification: Notification) { stop("Microphone off · app hidden") }
+    func windowDidBecomeKey(_ notification: Notification) { scheduleWake() }
+    func applicationDidHide(_ notification: Notification) {
+        wakeListener.disarm()
+        stop("Microphone off · app hidden")
+    }
+    func applicationDidUnhide(_ notification: Notification) { scheduleWake() }
+
+    @objc private func suspendWake() {
+        wakeSuspended = true
+        wakeListener.disarm()
+        stop("Microphone off · Mac asleep")
+    }
+
+    @objc private func resumeWake() {
+        wakeSuspended = false
+        scheduleWake()
+    }
+
+    private func scheduleWake() {
+        armWakeWork?.cancel()
+        guard settings.bool(forKey: "localWakeEnabled") else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.active, !self.requestingPermission, self.pendingWake == nil,
+                  !self.wakeSuspended, !NSApp.isHidden, NSApp.modalWindow == nil,
+                  self.window?.isVisible == true || self.window?.isMiniaturized == true else { return }
+            self.wakeListener.arm()
+        }
+        armWakeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
 
     func verifyWindow(snapshot: String? = nil, phase: AssistantPhase = .standby) -> Bool {
         buildWindow()
@@ -406,6 +462,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func showWindow() {
         buildWindow()
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -843,7 +900,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     @objc private func showSetup() {
+        wakeListener.disarm()
         stop("Microphone off")
+        defer { scheduleWake() }
         let alert = NSAlert()
         alert.messageText = "Voice setup"
         alert.informativeText = "Choose your speech language and try a sample. The assistant does not save microphone recordings."
@@ -862,8 +921,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         apple.state = settings.bool(forKey: "appleSpeechAllowed") ? .on : .off
         let vocal = NSButton(checkboxWithTitle: "Allow a Vocal Shortcut to start listening", target: nil, action: nil)
         vocal.state = settings.bool(forKey: "vocalShortcutAllowed") ? .on : .off
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 385, height: 208))
-        let stack = NSStackView(views: [name, NSTextField(labelWithString: "Speech language"), language, terms, shortcuts, apple, vocal])
+        let localWake = NSButton(checkboxWithTitle: "Listen for Jeevan while the app is open", target: nil, action: nil)
+        localWake.state = settings.bool(forKey: "localWakeEnabled") ? .on : .off
+        localWake.toolTip = "Uses the microphone in Standby to recognize the wake phrase on this Mac."
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 385, height: 232))
+        let stack = NSStackView(views: [name, NSTextField(labelWithString: "Speech language"), language, terms, shortcuts, apple, vocal, localWake])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 7
@@ -889,6 +951,10 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         settings.set(String(shortcuts.stringValue.prefix(800)), forKey: "approvedShortcuts")
         settings.set(apple.state == .on, forKey: "appleSpeechAllowed")
         settings.set(vocal.state == .on, forKey: "vocalShortcutAllowed")
+        settings.set(localWake.state == .on, forKey: "localWakeEnabled")
+        if localWake.state == .on, choice == .alertSecondButtonReturn {
+            requestWakeAccessIfNeeded()
+        }
         if choice == .alertFirstButtonReturn {
             setReply("Try saying “Hey G One, open Calendar.” This test shows what I heard without running the command.")
             startListening(test: true)
@@ -896,6 +962,22 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             showOwnerVoice()
         } else if choice.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 2 {
             showFocusSetup()
+        }
+    }
+
+    private func requestWakeAccessIfNeeded() {
+        let speech = SFSpeechRecognizer.authorizationStatus()
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard speech == .notDetermined || microphone == .notDetermined else { return }
+        requestingPermission = true
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            Task { @MainActor in
+                guard let self, self.requestingPermission else { return }
+                if status == .authorized { _ = await AVCaptureDevice.requestAccess(for: .audio) }
+                guard self.requestingPermission else { return }
+                self.requestingPermission = false
+                self.scheduleWake()
+            }
         }
     }
 
@@ -1043,6 +1125,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 pendingFocus = nil
                 projectLink = nil
                 voicePlanDraft = nil
+                pendingCalendarEvent = nil
                 capturingPlan = false
             }
             if speaker == .guest {
@@ -1094,11 +1177,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func startListening(test: Bool = false, wakeResponse: Bool = false) {
         guard !active && !requestingPermission else { return }
+        armWakeWork?.cancel()
+        wakeListener.disarm()
         pending = nil
         active = true
         voiceTest = test
         setListenButton(active: true)
-        setPhase(.waking, wakeResponse ? "Vocal shortcut detected" : "Checking speech permissions")
+        setPhase(.waking, wakeResponse ? "Wake phrase detected" : "Checking speech permissions")
         if wakeResponse { setReply("Getting ready to listen…") }
         requestingPermission = true
         SFSpeechRecognizer.requestAuthorization { [weak self] permission in
@@ -1147,6 +1232,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         request.contextualStrings = ["Hey G One", "Hey Jeevan", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
                                      "plan this", "manage my work", "start my next task", "plan from screen",
                                      "update my plan", "save plan", "save and share plan", "review plan", "cancel plan", "on Dhun",
+                                     "go to sleep", "goodbye",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1223,6 +1309,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         voiceTest = false
         capturingPlan = false
         voicePlanDraft = nil
+        pendingCalendarEvent = nil
         pendingWake = nil
         interpretation?.cancel()
         interpretation = nil
@@ -1245,6 +1332,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         speaker.stopSpeaking(at: .immediate)
         setListenButton(active: false)
         setPhase(.standby, message)
+        scheduleWake()
     }
 
     private func finishTurn(_ spoken: String) {
@@ -1258,10 +1346,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         guard !words.isEmpty else { stop("No speech heard · microphone off"); return }
-        if ownerSamples == nil, DeskCommand.parse(words) == .ready {
-            setHeard(words)
-            say("I’m listening.")
-            return
+        if ownerSamples == nil {
+            let command = DeskCommand.parse(words)
+            if command == .ready || command == .stop {
+                setHeard(words)
+                handle(command, hindi: DeskCommand.casualHindi(words) != nil)
+                return
+            }
         }
         if let audio {
             verifyTurn(words, audio: audio)
@@ -1274,6 +1365,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setHeard(words)
         setPhase(.thinking, "Processing your request")
         let command = DeskCommand.parse(words)
+        if pendingCalendarEvent != nil {
+            switch command {
+            case .saveCalendarEvent, .cancel, .stop: handle(command)
+            default: interpretSpeech(words, context: .calendarConfirmation)
+            }
+            return
+        }
         if voicePlanDraft != nil {
             switch command {
             case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
@@ -1347,7 +1445,12 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             interpretation = nil
             switch intent {
             case .command(let command):
-                if context == .planDraft {
+                if context == .calendarConfirmation {
+                    switch command {
+                    case .saveCalendarEvent, .cancel, .stop: handle(command)
+                    default: say("Would you like me to add that event to Calendar or discard it?")
+                    }
+                } else if context == .planDraft {
                     switch command {
                     case .savePlan, .reviewPlan, .cancel, .stop: handle(command)
                     default: say("There’s still a draft open. Would you like to save it or discard it?")
@@ -1356,11 +1459,57 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                     performVoiceCommand(command, words: words)
                 }
             case .draft(let plan) where context != .planDraft: presentVoiceDraft(plan)
+            case .calendarEvent(let draft) where context != .planDraft:
+                pendingCalendarEvent = draft
+                let date = DateFormatter.localizedString(from: draft.start, dateStyle: .full, timeStyle: .short)
+                say("Add \(draft.title) on \(date), for \(draft.minutes) minutes, to your default calendar?")
+            case .calendarDetailsNeeded:
+                say("Tell me the event name, day, and start time together so I can add it to Calendar.")
             case .unavailable:
                 say("Natural-language understanding is unavailable. Check Apple Intelligence in System Settings.")
             default:
-                say(context == .planDraft ? "Would you like me to save or discard that draft?"
-                    : "I heard you. What would you like me to do with that?")
+                if context == .calendarConfirmation { say("Would you like me to add that event to Calendar or discard it?") }
+                else if context == .planDraft { say("Would you like me to save or discard that draft?") }
+                else { say("I heard you. What would you like me to do with that?") }
+            }
+        }
+    }
+
+    private func saveCalendarEvent() {
+        guard let draft = pendingCalendarEvent else { say("Tell me what to add to your calendar first."); return }
+        pendingCalendarEvent = nil
+        guard draft.start > Date() else { say("That time has already passed. Tell me a new time."); return }
+        let id = UUID()
+        calendarRequest = id
+        requestingPermission = true
+        setPhase(.thinking, "Saving to Calendar")
+        Task {
+            let allowed: Bool
+            if #available(macOS 14, *) {
+                switch EKEventStore.authorizationStatus(for: .event) {
+                case .fullAccess, .writeOnly: allowed = true
+                default: allowed = (try? await events.requestWriteOnlyAccessToEvents()) == true
+                }
+            } else {
+                allowed = (try? await events.requestAccess(to: .event)) == true
+            }
+            guard calendarRequest == id else { return }
+            calendarRequest = nil
+            requestingPermission = false
+            guard allowed, let calendar = events.defaultCalendarForNewEvents else {
+                say("I couldn’t access a writable default calendar. Check Calendar permissions in System Settings.")
+                return
+            }
+            let event = EKEvent(eventStore: events)
+            event.calendar = calendar
+            event.title = draft.title
+            event.startDate = draft.start
+            event.endDate = draft.start.addingTimeInterval(TimeInterval(draft.minutes * 60))
+            do {
+                try events.save(event, span: .thisEvent)
+                say("Added \(draft.title) to your calendar.")
+            } catch {
+                say("Calendar couldn’t save that event. Try again when your calendar is available.")
             }
         }
     }
@@ -1558,7 +1707,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     private func handle(_ command: DeskCommand, hindi: Bool = false) {
         switch command {
-        case .stop: stop("Microphone off"); setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
+        case .stop:
+            stop("Microphone off")
+            if settings.bool(forKey: "localWakeEnabled") && !hindi {
+                setReply("Conversation ended. Say Jeevan when you need me again.")
+            } else {
+                setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
+            }
         case .ready: say("I’m listening.")
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
@@ -1580,6 +1735,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             capturingPlan = true
             say("Tell me what to add to your plan. I’ll read it back before saving.")
         case .savePlan(let share): saveVoicePlan(share: share)
+        case .saveCalendarEvent: saveCalendarEvent()
         case .reviewPlan:
             guard let draft = voicePlanDraft else { say("Say update my plan to start a draft."); return }
             stop("Microphone off")
@@ -1665,7 +1821,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             guard let request = pending, request.1 > Date(), !runningShortcut else { pending = nil; say("There’s no shortcut waiting for confirmation."); return }
             pending = nil
             requireOwner("allow the approved Shortcut to run") { self.runShortcut(request.0) }
-        case .cancel: pending = nil; voicePlanDraft = nil; say("Cancelled.")
+        case .cancel: pending = nil; voicePlanDraft = nil; pendingCalendarEvent = nil; say("Cancelled.")
         case .unknown: say("I didn’t recognize that command. Say help for the list.")
         }
     }
@@ -1805,6 +1961,20 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Cancel plan") == .cancel)
             precondition(DeskCommand.parse("Jeevan") == .ready)
             precondition(DeskCommand.parse("Hey Jeevan, plan my week") == .week)
+            precondition(WakeListener.matches("Hey, G One"))
+            precondition(WakeListener.matches("Jeevan"))
+            precondition(WakeListener.matches("जीवन"))
+            precondition(WakeListener.matches("Hey Jeevan."))
+            precondition(WakeListener.matches("Hey G1"))
+            precondition(WakeListener.matches("हे जीवन"))
+            precondition(!WakeListener.matches("Hey, good one"))
+            precondition(!WakeListener.matches("Jeevan works tomorrow"))
+            precondition(DeskCommand.parse("Goodbye.") == .stop)
+            precondition(DeskCommand.parse("Go to sleep.") == .stop)
+            precondition(VoiceIntent.route("saveEvent", detail: "", context: .none) == .clarify)
+            precondition(VoiceIntent.route("saveEvent", detail: "", context: .calendarConfirmation) == .command(.saveCalendarEvent))
+            precondition(VoiceIntent.CalendarDraft.parse(title: "Practice", localStart: "2099-02-30 14:30", minutes: 30) == nil)
+            precondition(VoiceIntent.CalendarDraft.parse(title: "Practice", localStart: "2099-02-28 14:30", minutes: 30) != nil)
             precondition(VoiceIntent.route("savePlan", detail: "", context: .none) == .clarify)
             precondition(VoiceIntent.route("savePlan", detail: "", context: .planDraft) == .command(.savePlan(share: false)))
             precondition(VoiceIntent.route("confirmShortcut", detail: "", context: .focusConfirmation) == .clarify)

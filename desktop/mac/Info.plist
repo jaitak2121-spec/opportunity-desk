@@ -6,14 +6,15 @@
     <key>CFBundleIdentifier</key><string>app.opportunitydesk.voice</string>
     <key>CFBundleExecutable</key><string>DeskAssistant</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.9.4</string>
-    <key>CFBundleVersion</key><string>23</string>
+    <key>CFBundleShortVersionString</key><string>0.9.5</string>
+    <key>CFBundleVersion</key><string>24</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>Desk Assistant uses the microphone only during a voice session or microphone test you start.</string>
+    <key>NSMicrophoneUsageDescription</key><string>G One uses the microphone for voice commands and, when enabled, to detect the wake phrase while the app is open.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Desk Assistant turns spoken commands into text. Apple’s service may be used if you enable it in Voice setup.</string>
     <key>NSCalendarsUsageDescription</key><string>Desk Assistant reads your calendar to summarize your schedule and find free focus time.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Desk Assistant reads your calendar to summarize your schedule and find free focus time.</string>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>G One can add an event to your default calendar after you review and confirm it.</string>
     <key>CFBundleURLTypes</key><array><dict>
         <key>CFBundleURLName</key><string>app.opportunitydesk.voice.listen</string>
         <key>CFBundleURLSchemes</key><array><string>opportunitydesk-mac</string></array>

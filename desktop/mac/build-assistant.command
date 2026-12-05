@@ -12,7 +12,7 @@ cp "$source_dir/speaker_embedding.py" "$app/Contents/Resources/"
 for architecture in arm64 x86_64; do
     xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macosx13.0" -sdk "$sdk" \
         -module-cache-path "$build_tmp/modules" "$source_dir/Commands.swift" "$source_dir/VoiceIntent.swift" "$source_dir/DeskPlan.swift" \
-        "$source_dir/OwnerVoice.swift" "$source_dir/AppUpdate.swift" "$source_dir/ImageScan.swift" \
+        "$source_dir/OwnerVoice.swift" "$source_dir/WakeListener.swift" "$source_dir/AppUpdate.swift" "$source_dir/ImageScan.swift" \
         "$source_dir/VoiceNotes.swift" "$source_dir/AssistantOrb.swift" "$source_dir/ScreenPlan.swift" "$source_dir/DeskAssistant.swift" \
         -o "$build_tmp/DeskAssistant-$architecture"
 done
