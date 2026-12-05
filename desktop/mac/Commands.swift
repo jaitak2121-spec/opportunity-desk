@@ -3,6 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan
+    case playDhun(String)
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
@@ -117,6 +118,12 @@ enum DeskCommand: Equatable {
         case "cancel", "cancel plan", "प्लान रद्द करो", "plan cancel karo", "cancel shortcut", "never mind": return .cancel
         default: break
         }
+        if let match = text.range(of: #"(?i)\s+(?:on|in)\s+(?:dhun|dhoon|धुन)[.!?।]*$"#, options: .regularExpression),
+           lower.hasPrefix("play "), let start = text.index(text.startIndex, offsetBy: 5, limitedBy: match.lowerBound) {
+            let song = text[start..<match.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !song.isEmpty { return .playDhun(song) }
+        }
         for prefix in ["continue my ", "continue "] where lower.hasPrefix(prefix) {
             let name = String(lower.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
             if !name.isEmpty { return .resume(name) }
@@ -151,6 +158,17 @@ enum DeskCommand: Equatable {
         if ["set a timer", "set timer", "start a timer", "start timer", "timer for"].contains(where: { lower.hasPrefix($0 + " ") }),
            let duration = timerSeconds(lower) { return .timer(duration) }
         return .unknown
+    }
+
+    static func dhunPlaybackURL(song: String) -> URL? {
+        guard !song.isEmpty, song.utf16.count <= 160, !song.contains("://"),
+              song.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        var url = URLComponents()
+        url.scheme = "dhun-music"
+        url.host = "play"
+        url.queryItems = [URLQueryItem(name: "song", value: song)]
+        url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return url.url
     }
 
     private static func timerSeconds(_ text: String) -> Int? {

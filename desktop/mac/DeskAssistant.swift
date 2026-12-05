@@ -1067,7 +1067,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         request.shouldReportPartialResults = true
         request.contextualStrings = ["Hey G One", "Hey bro", "confirm shortcut", "confirm focus", "start my day", "stop listening",
                                      "plan this", "manage my work", "start my next task", "plan from screen",
-                                     "update my plan", "save plan", "save and share plan", "review plan", "cancel plan",
+                                     "update my plan", "save plan", "save and share plan", "review plan", "cancel plan", "on Dhun",
                                      "read my notes", "read notes about", "note padho", "नोट पढ़ो"] +
             (settings.string(forKey: "speechVocabulary") ?? "").split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1448,6 +1448,18 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             guard let draft = voicePlanDraft else { say("Say update my plan to start a draft."); return }
             stop("Microphone off")
             showWorkList(draft: draft, hindi: false, plan: true)
+        case .playDhun(let song):
+            guard let url = DeskCommand.dhunPlaybackURL(song: song) else {
+                say("Say the song title and optionally the artist."); return
+            }
+            guard let dhun = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.github.jaitak2121spec.dhun.desktop") else {
+                say("Install Dhun on this Mac to play a song."); return
+            }
+            stop("Microphone off · opening Dhun")
+            setReply("Sent “\(song)” to Dhun.")
+            NSWorkspace.shared.open([url], withApplicationAt: dhun, configuration: .init()) { _, error in
+                if error != nil { DispatchQueue.main.async { self.setReply("Couldn’t open Dhun. Check that it’s installed.") } }
+            }
         case .screenPlan: captureScreenPlan()
         case .voiceControl:
             stop("Microphone off · opening Accessibility")
@@ -1655,6 +1667,9 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Save and share plan") == .savePlan(share: true))
             precondition(DeskCommand.parse("Review plan") == .reviewPlan)
             precondition(DeskCommand.parse("Cancel plan") == .cancel)
+            precondition(DeskCommand.parse("Hey G One, play Kesariya by Arijit Singh on Dhun.") == .playDhun("Kesariya by Arijit Singh"))
+            precondition(DeskCommand.dhunPlaybackURL(song: "A+B & बारिश")?.absoluteString.contains("A%2BB%20%26") == true)
+            precondition(DeskCommand.dhunPlaybackURL(song: "https://example.com") == nil)
             precondition(DeskCommand.casualHindi("अच्छा, week ka plan batao") == .week)
             precondition(DeskCommand.casualHindi("हाँ, फोकस शुरू करो।") == .confirmFocus)
             precondition(DeskCommand.casualHindi("हाँ") == nil)
