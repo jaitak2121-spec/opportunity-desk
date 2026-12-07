@@ -5,7 +5,7 @@ import FoundationModels
 #endif
 
 enum VoiceIntent: Equatable {
-    case command(DeskCommand), draft(String), calendarEvent(CalendarDraft), calendarDetailsNeeded, clarify, unavailable
+    case command(DeskCommand), draft(String), calendarEvent(CalendarDraft), calendarDetailsNeeded, reminderDetailsNeeded, clarify, unavailable
     case hackathon(HackathonDetails?)
 
     enum Context: String {
@@ -16,6 +16,8 @@ enum VoiceIntent: Equatable {
         let title: String
         let start: Date
         let minutes: Int
+
+        var isReminder = false
 
         static func parse(title: String, localStart: String, minutes: Int, now: Date = Date(),
                           zone: TimeZone = .current) -> Self? {
@@ -28,6 +30,29 @@ enum VoiceIntent: Equatable {
             guard let date = format.date(from: localStart), format.string(from: date) == localStart, date > now else { return nil }
             return Self(title: title, start: date, minutes: minutes)
         }
+    }
+
+    static func reminder(_ speech: String, now: Date = Date(), zone: TimeZone = .current) -> Self? {
+        let text = DeskCommand.withoutGreeting(speech)
+        let prefix = #"(?i)^remind me\b[\s,:-]*"#
+        guard let request = text.range(of: prefix, options: .regularExpression) else { return nil }
+        let body = String(text[request.upperBound...])
+        let day = #"(?:today|tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})"#
+        let time = #"(?:\d{1,2}(?::[0-5]\d)?\s*(?:[ap]\.?m\.?)|(?:[01]?\d|2[0-3]):[0-5]\d)"#
+        let evidence = #"(?i)\b(?:on\s+)?"# + day + #"\s+(?:at\s+)?"# + time + #"(?![\p{L}\d:])"#
+        guard let dateRange = body.range(of: evidence, options: .regularExpression) else { return .reminderDetailsNeeded }
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?"))
+        let dateText = String(body[dateRange])
+        let before = String(body[..<dateRange.lowerBound]).trimmingCharacters(in: trim)
+        let after = String(body[dateRange.upperBound...]).trimmingCharacters(in: trim)
+        guard before.isEmpty || after.isEmpty else { return .reminderDetailsNeeded }
+        let title = (before.isEmpty ? after : before)
+            .replacingOccurrences(of: #"(?i)^(?:to|about)\s+"#, with: "", options: .regularExpression)
+        guard !title.isEmpty, title.utf16.count <= 140,
+              let start = hackathonCutoff(dateText, spoken: true, now: now, localZone: zone), start > now else {
+            return .reminderDetailsNeeded
+        }
+        return .calendarEvent(.init(title: title, start: start, minutes: 1, isReminder: true))
     }
 
     struct HackathonDetails: Equatable {

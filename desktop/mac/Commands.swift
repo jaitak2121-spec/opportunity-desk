@@ -3,7 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
-    case saveCalendarEvent
+    case saveCalendarEvent, saveReminder
     case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
     case playDhun(String)
@@ -17,7 +17,7 @@ enum DeskCommand: Equatable {
     case focus(Bool), finishFocus, confirmFocus, retryLog, resume(String), openProject
     case openApp(String), folder(String), web(String), remember(String), findNotes(String), readNotes(String), timer(Int), shortcut(String), unknown
 
-    private static func withoutGreeting(_ words: String) -> String {
+    static func withoutGreeting(_ words: String) -> String {
         words.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"(?i)^hey[, ]+(?:bro|(?:g|gee)[. -]*(?:one|1)|jeevan|jivan|जीवन)(?:[,.:!? ]+|$)"#, with: "", options: .regularExpression)
     }
@@ -123,6 +123,7 @@ enum DeskCommand: Equatable {
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
         case "save the event", "add the event", "confirm event": return .saveCalendarEvent
+        case "save the reminder", "save reminder", "confirm reminder": return .saveReminder
         case "book the prep slot", "book that prep slot", "reserve the prep slot", "put that prep on my calendar": return .bookHackathonPrep
         case "plan from screen", "capture my screen": return .screenPlan
         case "open voice control settings", "show voice control settings": return .voiceControl

@@ -1817,6 +1817,14 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         setHeard(words)
         setPhase(.thinking, "Processing your request")
         if let question = GeminiAdvice.question(in: words) { askGemini(question); return }
+        if pendingCalendarEvent == nil, voicePlanDraft == nil, !capturingPlan,
+           let reminder = VoiceIntent.reminder(words) {
+            switch reminder {
+            case .calendarEvent(let draft): presentCalendarDraft(draft)
+            default: say("Tell me what to remind you about and give an exact time. For example, remind me to rehearse tomorrow at 6 PM.")
+            }
+            return
+        }
         let command = DeskCommand.parse(words)
         if command == .readLinkedInPost { readLinkedInPost(); return }
         if command == .screenPlan || command == .linkedInSaved {
@@ -1855,7 +1863,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
         if pendingCalendarEvent != nil {
             switch command {
-            case .saveCalendarEvent, .cancel, .stop: handle(command)
+            case .saveCalendarEvent, .saveReminder, .cancel, .stop: handle(command)
             default: interpretSpeech(words, context: .calendarConfirmation)
             }
             return
@@ -1936,7 +1944,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             case .command(let command):
                 if context == .calendarConfirmation {
                     switch command {
-                    case .saveCalendarEvent, .cancel, .stop: handle(command)
+                    case .saveCalendarEvent, .saveReminder, .cancel, .stop: handle(command)
                     default: say("Would you like me to add that event to Calendar or discard it?")
                     }
                 } else if context == .planDraft {
@@ -1967,7 +1975,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func presentCalendarDraft(_ draft: VoiceIntent.CalendarDraft) {
         pendingCalendarEvent = draft
         let date = DateFormatter.localizedString(from: draft.start, dateStyle: .full, timeStyle: .short)
-        say("Add \(draft.title) on \(date), for \(draft.minutes) minutes, to your default calendar?")
+        if draft.isReminder {
+            say("Set a Calendar alert for \(draft.title) on \(date)? Say save the reminder or cancel.")
+        } else {
+            say("Add \(draft.title) on \(date), for \(draft.minutes) minutes, to your default calendar?")
+        }
     }
 
     private func saveCalendarEvent() {
@@ -2000,9 +2012,13 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             event.title = draft.title
             event.startDate = draft.start
             event.endDate = draft.start.addingTimeInterval(TimeInterval(draft.minutes * 60))
+            if draft.isReminder {
+                event.availability = .free
+                event.addAlarm(EKAlarm(relativeOffset: 0))
+            }
             do {
                 try events.save(event, span: .thisEvent)
-                say("Added \(draft.title) to your calendar.")
+                say(draft.isReminder ? "Saved the Calendar alert for \(draft.title)." : "Added \(draft.title) to your calendar.")
             } catch {
                 say("Calendar couldn’t save that event. Try again when your calendar is available.")
             }
@@ -2261,6 +2277,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             capturingPlan = true
             say("Tell me what to add to your plan. I’ll read it back before saving.")
         case .savePlan(let share): saveVoicePlan(share: share)
+        case .saveReminder:
+            guard pendingCalendarEvent?.isReminder == true else { say("There’s no reminder waiting to be saved."); return }
+            saveCalendarEvent()
         case .saveCalendarEvent: saveCalendarEvent()
         case .reviewPlan:
             guard let draft = voicePlanDraft else { say("Say update my plan to start a draft."); return }
@@ -2551,6 +2570,17 @@ enum DeskAssistantApp {
             precondition(DeskCommand.parse("Hey G One, open Safari") == .openApp("safari"))
             precondition(DeskCommand.parse("Hey Gee One, plan my day") == .today)
             precondition(DeskCommand.parse("Hey, bro, plan my day") == .today)
+            let reminderZone = TimeZone(identifier: "Asia/Kolkata")!
+            let reminderNow = ISO8601DateFormatter().date(from: "2026-12-07T12:00:00+05:30")!
+            let reminderTime = ISO8601DateFormatter().date(from: "2026-12-08T18:00:00+05:30")!
+            let expectedReminder = VoiceIntent.calendarEvent(.init(title: "practice my demo", start: reminderTime,
+                minutes: 1, isReminder: true))
+            precondition(VoiceIntent.reminder("Remind me to practice my demo tomorrow at 6 p.m.", now: reminderNow, zone: reminderZone) == expectedReminder)
+            precondition(VoiceIntent.reminder("Hey Jeevan, remind me tomorrow at 6 PM to practice my demo", now: reminderNow, zone: reminderZone) == expectedReminder)
+            precondition(VoiceIntent.reminder("Remind me to practice my demo tomorrow", now: reminderNow, zone: reminderZone) == .reminderDetailsNeeded)
+            precondition(VoiceIntent.reminder("Remind me today at 9 AM to practice", now: reminderNow, zone: reminderZone) == .reminderDetailsNeeded)
+            precondition(VoiceIntent.reminder("Don't remind me tomorrow at 6 PM", now: reminderNow, zone: reminderZone) == nil)
+            precondition(DeskCommand.parse("Save the reminder") == .saveReminder)
             precondition(DeskCommand.parse("Plan my week") == .week)
             precondition(DeskCommand.parse("Hey bro, start my day") == .morning)
             precondition(DeskCommand.parse("Start hackathon mode") == .focus(true))
