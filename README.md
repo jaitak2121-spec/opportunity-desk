@@ -113,13 +113,11 @@ On Mac, open **Connect phone → Private account sync → Start private sync**. 
 
 Both devices use the same private Wi-Fi or LAN. Leave Jeevan open on the Mac. Android checks for changes while its app is open, including when you reopen it. The account syncs work lists, opportunities, goals, focus blocks, targets and completed sessions. Mood check-ins, notes, voice profiles and API keys remain outside account sync. There is no model API in this connection. The Mac runs the host using Python 3 and the system OpenSSL. If the Mac's LAN address changes, restart private sync and pair with its new code.
 
-## Optional Gemini advice
+## Web research and brainstorming
 
-On Mac, open **Voice setup → Gemini setup**. On Android, open **Talk to G One → Gemini setup**. Enter your [Google AI Studio API key](https://aistudio.google.com/apikey) on each device where you want to use Gemini. Keys are stored in macOS Keychain or encrypted with Android Keystore and are excluded from handoff. You can remove a key from the same screen.
+Say **“Look up the official COSMOTHON registration deadline”** or **“Help me brainstorm a demo.”** With Gemini connected, Jeevan handles these requests in the normal assistant. Web answers show sources from Google Search. On Mac, open **Voice setup → Gemini setup**. On Android, open **Talk to G One → Gemini setup**. Enter your [Google AI Studio API key](https://aistudio.google.com/apikey) on each device you want to connect. It stays in Keychain or Android Keystore-backed storage and can be removed from the same screen.
 
-Say or type **“Ask Gemini: Help me prepare for an astronomy hackathon in four hours.”** Jeevan sends the question text to Google. It does not attach audio, screenshots, voice profiles, notes, calendar data, or previous conversations. Leave the key blank for local operation. Gemini advice requires internet and is separate from desktop actions and source-verified web research. Google's unpaid tier may use submitted text and responses to improve its services. Keep private information out of questions you choose to send to Google. [Google’s Gemini API terms](https://ai.google.dev/gemini-api/terms#data-use-unpaid)
-
-To connect your devices, use **Desk settings → Connect phone / laptop** on Android and **Connect phone** on Mac. Export the handoff on Android and link the same file on both devices, using a storage provider that can keep the same file available to Android and Finder. To see your Mac tasks on Android, use **Share Mac work list** on Mac, then **Refresh linked plan** on Android. For voice notes, link the same private folder separately under **Voice notes** on each device.
+Those requests send only what you say or type to Google. Jeevan keeps your saved plans, work lists, notes, calendar and audio out of Gemini requests. The app still handles commands like **“Add this to my plan”** and **“Remember this”** locally. Google's unpaid tier may use submitted text and replies to improve its services. [Gemini API terms](https://ai.google.dev/gemini-api/terms#data-use-unpaid)
 
 ## Web research setup
 

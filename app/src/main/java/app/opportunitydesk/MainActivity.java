@@ -3222,7 +3222,9 @@ public final class MainActivity extends Activity {
                 }
             } else {
                 var command = AssistantCommand.parse(prompt);
-                if (command.kind() == AssistantCommand.Kind.HELP) {
+                if (command.kind() == AssistantCommand.Kind.HELP && GeminiAdvice.brainstorming(prompt)) {
+                    askGemini(prompt, spoken);
+                } else if (command.kind() == AssistantCommand.Kind.HELP) {
                     lastText = prompt;
                     respond("I can save that as a note or look it up with web research.", spoken, null);
                     addButton(answer, "Research this on the web", true, () -> research(prompt, spoken));
@@ -3453,9 +3455,83 @@ public final class MainActivity extends Activity {
             }, "desk-gemini").start();
         }
 
+        private void searchWithGemini(String prompt, boolean spoken, String key) {
+            researching = true;
+            speak.setEnabled(false);
+            status("Searching the web and checking sources…");
+            new Thread(() -> {
+                GeminiAdvice.SearchResult result = null;
+                try {
+                    result = GeminiAdvice.search(prompt, key);
+                } catch (Exception ignored) {
+                    // Do not send the question to a second provider automatically.
+                }
+                var found = result;
+                runOnUiThread(() -> {
+                    researching = false;
+                    if (!dialog.isShowing() || isDestroyed()) return;
+                    reset(found == null ? "Search unavailable." : "Web research complete.");
+                    lastResearch = null;
+                    lastText = "";
+                    lastWebQuestion = "";
+                    lastWeb = "";
+                    if (found == null) {
+                        turn(new AssistantReply("I couldn’t get a sourced answer. You can open the search in your browser.",
+                            "Open browser search", () -> browserResearch(prompt)), spoken);
+                        return;
+                    }
+                    answer.removeAllViews();
+                    answer.setVisibility(View.VISIBLE);
+                    addText(answer, found.answer(), 16, INK, false);
+                    for (var source : found.sources()) {
+                        addButton(answer, source.title(), false, () ->
+                            launch(new Intent(Intent.ACTION_VIEW, Uri.parse(source.url()))));
+                    }
+                    if (!found.suggestions().isEmpty()) {
+                        var widget = new android.webkit.WebView(MainActivity.this);
+                        widget.getSettings().setAllowFileAccess(false);
+                        widget.getSettings().setAllowContentAccess(false);
+                        widget.getSettings().setBlockNetworkLoads(true);
+                        widget.setWebViewClient(new android.webkit.WebViewClient() {
+                            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
+                                    android.webkit.WebResourceRequest request) {
+                                if (request.hasGesture() && "https".equals(request.getUrl().getScheme())) {
+                                    launch(new Intent(Intent.ACTION_VIEW, request.getUrl()));
+                                }
+                                return true;
+                            }
+                        });
+                        answer.addView(widget, new LinearLayout.LayoutParams(-1, dp(90)));
+                        String policy = "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">";
+                        widget.loadDataWithBaseURL(null, policy + found.suggestions(), "text/html", "UTF-8", null);
+                    }
+                    announce(found.answer(), spoken);
+                });
+            }, "desk-gemini-search").start();
+        }
+
+        private void browserResearch(String prompt) {
+            var address = Uri.parse("https://duckduckgo.com/").buildUpon().appendQueryParameter("q", prompt).build();
+            launch(new Intent(Intent.ACTION_VIEW, address));
+        }
+
         void research(String prompt, boolean spoken) {
             if (researching) return;
             reset("Preparing web research…");
+            if (prompt.length() > 2000) {
+                failed("Research questions can be up to 2,000 characters.");
+                return;
+            }
+            String geminiKey = "";
+            try {
+                geminiKey = ResearchClient.loadSecret(MainActivity.this, GeminiAdvice.SECRET);
+            } catch (Exception ignored) {
+                // The existing research server remains available when Gemini is unconfigured.
+            }
+            if (!geminiKey.isEmpty()) {
+                searchWithGemini(prompt, spoken, geminiKey);
+                return;
+            }
             ResearchClient.Config config;
             try {
                 config = ResearchClient.load(MainActivity.this);
@@ -3465,12 +3541,9 @@ public final class MainActivity extends Activity {
             if (config == null) {
                 stopHandsFree("Research is not connected.");
                 showAssistantReply(answer, dialog, new AssistantReply(
-                    "Connect your research server first. Your question will go to that server for web research.",
-                    "Open research setup", MainActivity.this::showResearchSetup), false);
-                return;
-            }
-            if (prompt.length() > 2000) {
-                failed("Research questions can be up to 2,000 characters.");
+                    "Connect Gemini in Settings for answers with sources, or open the search in your browser.",
+                    "Open Gemini setup", MainActivity.this::showGeminiSetup), false);
+                addButton(answer, "Open browser search", false, () -> browserResearch(prompt));
                 return;
             }
             ResearchClient.Config connection = config;
@@ -3686,7 +3759,7 @@ public final class MainActivity extends Activity {
 
     private void showGeminiSetup() {
         LinearLayout content = dialogBody();
-        addText(content, "Gemini is optional. Say or type “Ask Gemini” followed by your question to send that text to Google. Gemini gives advice and cannot access your apps or change your schedule.", 16, INK, false);
+        addText(content, "Connect Gemini for web research and brainstorming in Jeevan. Those requests send your question to Google. Your saved work, notes, calendar and microphone audio stay outside the request.", 16, INK, false);
         EditText key = field(content, "Gemini API key", "");
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         var prefs = DeskData.prefs(this);

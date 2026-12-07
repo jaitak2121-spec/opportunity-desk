@@ -5,6 +5,7 @@ import LocalAuthentication
 import QuartzCore
 import Speech
 import UniformTypeIdentifiers
+import WebKit
 
 final class DeskWindow: NSWindow {
     override var canBecomeKey: Bool { true }
@@ -29,7 +30,7 @@ final class DeskSurface: NSView {
 }
 
 @MainActor
-final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AVSpeechSynthesizerDelegate {
+final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AVSpeechSynthesizerDelegate, WKNavigationDelegate {
     private let settings = UserDefaults.standard
     private let audio = AVAudioEngine()
     private let speaker = AVSpeechSynthesizer()
@@ -79,6 +80,16 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private let phaseLabel = NSTextField(labelWithString: AssistantPhase.standby.rawValue)
     private let status = NSTextField(wrappingLabelWithString: "Microphone off")
     private let heard = NSTextField(wrappingLabelWithString: "")
+    private lazy var searchSuggestions: WKWebView = {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.isHidden = true
+        view.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        return view
+    }()
     private let reply = NSTextView()
     private lazy var approveVoice = NSButton(title: "Review command and authenticate", target: self,
                                            action: #selector(approveRejectedCommand))
@@ -435,7 +446,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         approveVoice.isHidden = true
         temporaryVoiceLabel.isHidden = true
         temporaryVoiceLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        let workspace = NSStackView(views: [top, updateBanner, temporaryVoiceLabel, stage, heard, approveVoice, responseArea])
+        let workspace = NSStackView(views: [top, updateBanner, temporaryVoiceLabel, stage, heard, approveVoice, responseArea, searchSuggestions])
         workspace.orientation = .vertical
         workspace.alignment = .leading
         workspace.spacing = 15
@@ -473,6 +484,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             updateRow.trailingAnchor.constraint(equalTo: updateBanner.trailingAnchor, constant: -12),
             heard.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             responseArea.widthAnchor.constraint(equalTo: workspace.widthAnchor),
+            searchSuggestions.widthAnchor.constraint(equalTo: workspace.widthAnchor),
             responseArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 90)
         ])
         window.contentView = root
@@ -1326,7 +1338,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let alert = NSAlert()
         alert.messageText = "Gemini setup"
         alert.informativeText = """
-            Gemini is optional. Saying “Ask Gemini” sends only the following text to Google. Use it for advice and brainstorming; it cannot see your apps or change your schedule.
+            Connect Gemini for web research and brainstorming in Jeevan. Those requests send the words you say to Google. Your saved work, notes, calendar and microphone audio stay outside the request.
             """
         let key = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
         key.placeholderString = "Gemini API key"
@@ -1350,23 +1362,63 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             : "Could not update the Gemini key in Keychain.")
     }
 
-    private func askGemini(_ question: String) {
+    private func askGemini(_ question: String, web: Bool = false) {
         guard !question.isEmpty, question.utf16.count <= 2_000 else {
-            say("Say “Ask Gemini” followed by a question of up to two thousand characters.")
+            say("Give me a question of up to two thousand characters.")
             return
         }
         guard let key = GeminiAdvice.key() else {
-            say("Add your Gemini API key under Voice setup, then say “Ask Gemini” with your question.")
+            if web { openWebSearch(question) }
+            else { say("Connect Gemini under Voice setup to use it for brainstorming.") }
             return
         }
-        setPhase(.thinking, "Asking Gemini")
+        setPhase(.thinking, web ? "Searching the web" : "Working on your request")
         interpretation?.cancel()
         interpretation = Task {
+            if web {
+                let result = try? await GeminiAdvice.search(question, key: key)
+                guard !Task.isCancelled, active, NSApp.isActive else { return }
+                interpretation = nil
+                if let result { showWebResult(result) }
+                else { say("I couldn’t get a sourced answer. You can say open browser search followed by your query.") }
+                return
+            }
             let reply = try? await GeminiAdvice.answer(question, key: key)
             guard !Task.isCancelled, active, NSApp.isActive else { return }
             interpretation = nil
             say(reply ?? "Gemini is unavailable. Check your internet connection and Gemini key, then try again.")
         }
+    }
+
+    private func showWebResult(_ result: GeminiAdvice.SearchResult) {
+        say(result.answer)
+        reply.textStorage?.append(NSAttributedString(string: "\n\nSources\n"))
+        for source in result.sources {
+            guard let url = URL(string: source.uri) else { continue }
+            reply.textStorage?.append(NSAttributedString(string: (source.title ?? url.host ?? "Source") + "\n",
+                                                        attributes: [.link: url, .font: NSFont.systemFont(ofSize: 15)]))
+        }
+        guard !result.suggestions.isEmpty else { return }
+        let policy = #"<meta http-equiv='Content-Security-Policy' content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">"#
+        searchSuggestions.isHidden = false
+        searchSuggestions.loadHTMLString(policy + result.suggestions, baseURL: nil)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.navigationType == .linkActivated, let url = action.request.url, url.scheme == "https" {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+    }
+
+    private func openWebSearch(_ query: String) {
+        var url = URLComponents(string: "https://duckduckgo.com/")
+        url?.queryItems = [URLQueryItem(name: "q", value: String(query.prefix(500)))]
+        guard let target = url?.url else { say("I couldn’t open that search."); return }
+        stop("Microphone off · opening browser")
+        setReply("Opening a web search for " + query)
+        NSWorkspace.shared.open(target)
     }
 
     private func requestWakeAccessIfNeeded() {
@@ -1848,6 +1900,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         if command == .bookHackathonPrep { handle(command); return }
+        if !capturingPlan, pendingCalendarEvent == nil, voicePlanDraft == nil,
+           case .web(let query) = command { askGemini(query, web: true); return }
         if VoiceIntent.needsHackathonContext(words) || (hasHackathonContext && command == .unknown) {
             if !hasHackathonContext { hackathonName = nil }
             proposedHackathonPrep = nil
@@ -1901,6 +1955,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             else if let pendingFocus, pendingFocus.1 > now { context = .focusConfirmation }
             else if let projectLink, projectLink.1 > now { context = .projectLink }
             else { context = .none }
+            if context == .none, GeminiAdvice.brainstorming(words) { askGemini(words); return }
             interpretSpeech(words, context: context)
             return
         }
@@ -2031,6 +2086,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private func setReply(_ message: String) {
+        searchSuggestions.isHidden = true
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 5
         reply.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [
@@ -2340,13 +2396,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             stop("Microphone off · opening Finder")
             setReply("Opening " + folder)
             NSWorkspace.shared.open(url)
-        case .web(let query):
-            var url = URLComponents(string: "https://duckduckgo.com/")
-            url?.queryItems = [URLQueryItem(name: "q", value: String(query.prefix(500)))]
-            guard let target = url?.url else { say("I couldn’t open that search."); return }
-            stop("Microphone off · opening browser")
-            setReply("Opening a web search for " + query)
-            NSWorkspace.shared.open(target)
+        case .web(let query): askGemini(query, web: true)
+        case .browserSearch(let query): openWebSearch(query)
         case .remember(let text):
             withVoiceNotes(adding: text) { result in
                 if !result.saved { self.say(hindi ? "नोट सेव नहीं हो पाया।" : "I couldn’t save your note.") }
@@ -2527,6 +2578,16 @@ enum DeskAssistantApp {
             precondition(!WakeListener.matches("Jeevan works tomorrow"))
             precondition(DeskCommand.parse("Goodbye.") == .stop)
             precondition(DeskCommand.parse("Go to sleep.") == .stop)
+            precondition(DeskCommand.parse("Could you look up COSMOTHON eligibility") == .web("COSMOTHON eligibility"))
+            precondition(DeskCommand.parse("Update my plan to research COSMOTHON") == .unknown)
+            precondition(DeskCommand.planDraft("Update my plan to research COSMOTHON") == "to research COSMOTHON")
+            precondition(DeskCommand.parse("Look up my notes about COSMOTHON") == .findNotes("COSMOTHON"))
+            precondition(DeskCommand.parse("Look up my schedule") == .week)
+            precondition(GeminiAdvice.brainstorming("Help me brainstorm a demo"))
+            precondition(!GeminiAdvice.brainstorming("Remember this: brainstorm a demo"))
+            let searchFixture = Data(#"{"candidates":[{"content":{"parts":[{"text":"Results"}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.org/event","title":"Organizer"}},{"web":{"uri":"file:///private","title":"Invalid"}}],"searchEntryPoint":{"renderedContent":"<div>Search suggestions</div>"}}}]}"#.utf8)
+            let searchAnswer = try! GeminiAdvice.decodeSearch(searchFixture)
+            precondition(searchAnswer.answer == "Results" && searchAnswer.sources.count == 1 && !searchAnswer.suggestions.isEmpty)
             precondition(GeminiAdvice.question(in: "Jeevan, ask Gemini: Help with my plan") == "Help with my plan")
             precondition(GeminiAdvice.question(in: "What can I ask Gemini?") == nil)
             let geminiFixture = Data(#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"internal"},{"text":"Which event?"}]}}]}"#.utf8)

@@ -12,7 +12,7 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     private static final Pattern MOOD = Pattern.compile("\\bmood(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern ENERGY = Pattern.compile("\\benergy(?:\\s+is)?\\s+([1-5]|one|two|three|four|five)\\b");
     private static final Pattern NOTE = Pattern.compile("(?is)^(?:remember(?: this)?|save (?:a )?note|take a note|note this|नोट कर लो|note kar lo)(?:\\s*[:;,]\\s*|\\s+)(.*)$");
-    private static final Pattern NOTE_SEARCH = Pattern.compile("(?is)^(?:find (?:my )?notes (?:about|for)|search (?:my )?notes for|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:(?:\\s*[:;,]\\s*|\\s+)(.*?))?[.!?।]*$");
+    private static final Pattern NOTE_SEARCH = Pattern.compile("(?is)^(?:find (?:my )?notes (?:about|for)|(?:search|look up) (?:my )?notes(?: (?:for|about))?|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:(?:\\s*[:;,]\\s*|\\s+)(.*?))?[.!?।]*$");
     private static final Pattern GOAL = Pattern.compile("(?is)^(?:set|add|create) (?:a |my )?goal(?:\\s*:\\s*|\\s+to\\s+)(.+)$");
     private static final Pattern GREETING = Pattern.compile("(?i)^hey[, ]+(?:bro|(?:g|gee)[. -]*(?:one|1))(?:[,.:!? ]+|$)");
     private static final Pattern CAPTURE = Pattern.compile("(?i)^(?:i (?:just )?found|capture) (?:a |an |this )?(hackathon|internship|scholarship|opportunity)(?=$|[ :,.!?])[ :,.!?]*(.*)$");
@@ -124,8 +124,10 @@ record AssistantCommand(Kind kind, int minutes, int mood, int energy) {
     }
 
     static boolean research(String words) {
-        return words.trim().toLowerCase(Locale.ROOT)
-            .matches("(?s)^(?:research|look up|search(?: the web)?(?: for)?|browse(?: the web)?(?: for)?|verify|check eligibility for|follow up(?: on)?)\\b.*");
+        String text = words.trim().toLowerCase(Locale.ROOT);
+        if (noteQuery(words) != null || text.matches("(?s).*(?:look up|search) my (?:calendar|schedule|plans?|work list|tasks|goals)\\b.*")) return false;
+        return text
+            .matches("(?s)^(?:(?:can|could|would) you\\s+|please\\s+)?(?:research|look up|find online|search(?: the web)?(?: for)?|browse(?: the web)?(?: for)?|verify|check eligibility for|follow up(?: on)?)\\b.*");
     }
 
     static AssistantCommand parse(String input) {

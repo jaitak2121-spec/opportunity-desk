@@ -31,6 +31,8 @@ public final class PlannerSmoke {
         var checkIn = AssistantCommand.parse("Log mood three energy two");
         check(checkIn.kind() == AssistantCommand.Kind.CHECK_IN && checkIn.mood() == 3 && checkIn.energy() == 2, "spoken check-in");
         check(AssistantCommand.parse("What’s due?").kind() == AssistantCommand.Kind.DEADLINES, "nearest deadline request");
+        check(AssistantCommand.research("Could you look up COSMOTHON eligibility"), "natural web request");
+        check(!AssistantCommand.research("Remember this: research COSMOTHON"), "note stays local");
         check(AssistantCommand.parse("Plan my week").kind() == AssistantCommand.Kind.WEEK, "weekly plan request");
         check(AssistantCommand.parse("Hey, bro, what should I do today?").kind() == AssistantCommand.Kind.TODAY, "daily plan request");
         check(AssistantCommand.parse("Hey G One, what should I do today?").kind() == AssistantCommand.Kind.TODAY, "G One command prefix");

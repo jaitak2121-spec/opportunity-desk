@@ -6,7 +6,7 @@ enum DeskCommand: Equatable {
     case saveCalendarEvent, saveReminder
     case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
-    case playDhun(String)
+    case playDhun(String), browserSearch(String)
 
     var availableToGuest: Bool {
         switch self {
@@ -169,14 +169,21 @@ enum DeskCommand: Equatable {
                 .union(.whitespacesAndNewlines))
             if !query.isEmpty { return .readNotes(query) }
         }
-        let searchPrefix = #"(?i)^(?:find (?:my )?notes (?:about|for)|search (?:my )?notes for|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:\s*[:;,]\s*|\s+|(?=[.!?।]*$))"#
+        let searchPrefix = #"(?i)^(?:find (?:my )?notes (?:about|for)|(?:search|look up) (?:my )?notes(?: (?:for|about))?|नोट ढूँढो|नोट ढूंढो|note (?:dhundo|dhoondo))(?:\s*[:;,]\s*|\s+|(?=[.!?।]*$))"#
         if let range = text.range(of: searchPrefix, options: .regularExpression) {
             let query = String(text[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: ".!?।")
                 .union(.whitespacesAndNewlines))
             return .findNotes(query)
         }
-        for prefix in ["search the web for ", "search for ", "look up "] where lower.hasPrefix(prefix) {
-            let query = rest(prefix)
+        let browserPrefix = "open browser search "
+        if lower.hasPrefix(browserPrefix) { return .browserSearch(rest(browserPrefix)) }
+        let webPrefix = #"(?i)^(?:(?:can|could|would) you\s+|please\s+)?(?:search(?: the web)?(?: for)?|look up|research|browse(?: the web)?(?: for)?|find online)\s+"#
+        if let range = text.range(of: webPrefix, options: .regularExpression) {
+            let query = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if query.range(of: #"(?i)^my\s+(?:calendar|schedule)(?:\s+(?:this week|for the week))?[.!?]*$"#,
+                           options: .regularExpression) != nil { return .week }
+            if query.range(of: #"(?i)^my\s+(?:work list|tasks|plans?|goals)[.!?]*$"#,
+                           options: .regularExpression) != nil { return .workload }
             if !query.isEmpty { return .web(query) }
         }
         if lower.hasPrefix("run shortcut ") { return .shortcut(rest("run shortcut ").trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))) }
