@@ -1576,7 +1576,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let alert = NSAlert()
         alert.messageText = OwnerVoice.enabled ? "Owner voice matching is on" : "Enroll your voice on this Mac"
         alert.informativeText = OwnerVoice.installed
-            ? "Record three short sentences. Only voice embeddings stay on this Mac. Voice matching can make mistakes and can be fooled by recordings."
+            ? "Record three sentences and verify the new profile with one more phrase. Only voice embeddings stay on this Mac. Voice matching can make mistakes and can be fooled by recordings."
             : "Run Install Voice Matching from the Mac download first. It installs the local model and runtime."
         alert.addButton(withTitle: OwnerVoice.installed ? "Enroll voice" : "Close")
         alert.addButton(withTitle: "Cancel")
@@ -1657,6 +1657,18 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             guard verification == id, active, NSApp.isActive else { return }
             verification = nil
             if var enrolled = ownerSamples {
+                if enrollingGuest == nil, enrolled.count == 3 {
+                    guard let sample, OwnerVoice.matches(sample, profile: enrolled) else {
+                        say("That test phrase didn’t match. Try saying “Show me what I have planned for this week” in your usual voice. Your previous profile is still saved.")
+                        return
+                    }
+                    stop("Voice enrollment complete")
+                    do {
+                        try OwnerVoice.store(enrolled)
+                        setReply("Your new voice profile matched the test phrase and is now active.")
+                    } catch { setReply("The new voice profile couldn’t be saved.") }
+                    return
+                }
                 guard let sample, enrolled.allSatisfy({ OwnerVoice.score($0, sample) >= OwnerVoice.threshold }) else {
                     say("Try that sample again. Speak one full sentence in your normal voice.")
                     return
@@ -1664,24 +1676,21 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 enrolled.append(sample)
                 if enrolled.count < 3 {
                     ownerSamples = enrolled
-                    say("Sample \(enrolled.count + 1) of 3. Say another full sentence, such as “Remind me to finish my portfolio before Friday evening.”")
-                } else {
-                    let guest = enrollingGuest
+                    say("Sample \(enrolled.count + 1) of 3. Say another full sentence in your normal voice.")
+                } else if let guest = enrollingGuest {
                     stop("Microphone off")
                     do {
-                        if let guest {
-                            let existing = try OwnerVoice.guests()
-                            let owner = try OwnerVoice.load()
-                            guard existing.count < 5, enrolled.allSatisfy({
-                                OwnerVoice.identify($0, owner: owner, guests: existing) == .unknown
-                            }) else { setReply("That voice matches an existing profile or the guest list is full."); return }
-                            try OwnerVoice.storeGuests(existing + [.init(name: guest, embeddings: enrolled)])
-                            setReply("\(guest)’s guest voice is ready.")
-                        } else {
-                            try OwnerVoice.store(enrolled)
-                            setReply("Owner voice is on. Start listening to try it.")
-                        }
+                        let existing = try OwnerVoice.guests()
+                        let owner = try OwnerVoice.load()
+                        guard existing.count < 5, enrolled.allSatisfy({
+                            OwnerVoice.identify($0, owner: owner, guests: existing) == .unknown
+                        }) else { setReply("That voice matches an existing profile or the guest list is full."); return }
+                        try OwnerVoice.storeGuests(existing + [.init(name: guest, embeddings: enrolled)])
+                        setReply("\(guest)’s guest voice is ready.")
                     } catch { setReply("The voice profile couldn’t be saved.") }
+                } else {
+                    ownerSamples = enrolled
+                    say("Now test your new profile. Say “Show me what I have planned for this week” in your normal voice.")
                 }
                 return
             }
@@ -1889,7 +1898,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         timeout = Timer.scheduledTimer(withTimeInterval: capturingPlan ? 60 : 35, repeats: false) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.turnID == id else { return }
-                if self.transcript.isEmpty { self.stop("No speech heard · microphone off") }
+                if self.transcript.isEmpty, self.ownerSamples != nil {
+                    self.say("I didn’t hear that sample. Try again, or click Stop listening to end enrollment.")
+                } else if self.transcript.isEmpty { self.stop("No speech heard · microphone off") }
                 else { self.finishTurn(self.transcript) }
             }
         }
