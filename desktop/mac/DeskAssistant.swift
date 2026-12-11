@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import EventKit
 import LocalAuthentication
@@ -432,7 +433,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         heard.isHidden = true
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
         let help = NSButton(title: "Quick controls", target: self, action: #selector(showQuickControls))
-        help.toolTip = "Control–Option–Command–Space"
+        help.toolTip = "Option–Space"
         for item in [setup, help] {
             item.isBordered = false
             item.attributedTitle = NSAttributedString(string: item.title, attributes: [
@@ -535,7 +536,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     }
 
     private enum QuickAction: Int, CaseIterable {
-        case listen, readScreen, planBeforeEvent, week, workList, commands
+        case listen, readScreen, planBeforeEvent, week, workList, commands, quietMode
 
         var title: String {
             switch self {
@@ -545,6 +546,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             case .week: return "Show week schedule"
             case .workList: return "Open work list"
             case .commands: return "Show voice commands"
+            case .quietMode: return "Toggle quiet mode"
             }
         }
     }
@@ -559,7 +561,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let menu = NSAlert()
         menu.messageText = "What would you like to do?"
         let buttons = QuickAction.allCases.map { action in
-            let button = NSButton(title: action.title, target: self, action: #selector(chooseQuickAction(_:)))
+            let label = action == .quietMode ? (quietMode ? "Turn off quiet mode" : "Turn on quiet mode") : action.title
+            let button = NSButton(title: label, target: self, action: #selector(chooseQuickAction(_:)))
             button.tag = action.rawValue
             button.widthAnchor.constraint(equalToConstant: 230).isActive = true
             return button
@@ -568,7 +571,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         choices.orientation = .vertical
         choices.alignment = .centerX
         choices.spacing = 6
-        choices.frame = NSRect(x: 0, y: 0, width: 250, height: 170)
+        choices.frame = NSRect(x: 0, y: 0, width: 250, height: 199)
         menu.accessoryView = choices
         menu.addButton(withTitle: "Close").keyEquivalent = "\u{1b}"
         selectedQuickAction = nil
@@ -585,12 +588,49 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .week: showWeekSchedule()
         case .workList: openWorkList()
         case .commands: showHelp()
+        case .quietMode: setQuietMode(!quietMode)
         }
     }
 
     @objc private func chooseQuickAction(_ sender: NSButton) {
         selectedQuickAction = QuickAction(rawValue: sender.tag)
         NSApp.stopModal()
+    }
+
+    private var quietMode: Bool { settings.bool(forKey: "quietReplies") }
+
+    private func setQuietMode(_ enabled: Bool) {
+        settings.set(enabled, forKey: "quietReplies")
+        say(enabled ? "Quiet mode is on. Replies will appear here." : "Quiet mode is off. I’ll speak replies again.")
+    }
+
+    private func scrollPage(up: Bool, inJeevan: Bool) {
+        if inJeevan {
+            if up { reply.pageUp(nil) } else { reply.pageDown(nil) }
+            if active { beginTurn() }
+            return
+        }
+        guard let app = screenSourceApp, !app.isTerminated else {
+            say("Open the app you want to scroll, then wake Jeevan. Say scroll down in Jeevan to scroll this reply.")
+            return
+        }
+        guard AXIsProcessTrusted(),
+              let press = AppNavigation.pageKey(up: up, down: true),
+              let release = AppNavigation.pageKey(up: up, down: false) else {
+            say("To scroll another app, allow G One under Privacy & Security → Accessibility.")
+            return
+        }
+        let pid = app.processIdentifier
+        stop("Microphone off · scrolling another app")
+        guard app.activate(options: []) else { setReply("I couldn’t bring that app to the front."); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                self?.setReply("I couldn’t focus the app to scroll it.")
+                return
+            }
+            press.postToPid(pid)
+            release.postToPid(pid)
+        }
     }
 
     @objc private func showHelp() {
@@ -2150,10 +2190,6 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             interpretSpeech(words, context: context)
             return
         }
-        if case .openApp(let name) = command, DeskCommand.appIDs[name] == nil {
-            interpretSpeech(words, context: .none)
-            return
-        }
         performVoiceCommand(command, words: words)
     }
 
@@ -2292,6 +2328,19 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         wake?.cancel()
         wake = nil
         setReply(message)
+        if quietMode {
+            utteranceID = nil
+            speaker.stopSpeaking(at: .immediate)
+            if screenCaptureAfterReply {
+                screenCaptureAfterReply = false
+                captureScreenPlan()
+            } else if active {
+                beginTurn()
+            } else {
+                scheduleWake()
+            }
+            return
+        }
         let line = AVSpeechUtterance(string: message)
         let hindi = message.range(of: #"\p{Devanagari}"#, options: .regularExpression) != nil
         let selected = settings.string(forKey: "speechLanguage") ?? "en-IN"
@@ -2451,7 +2500,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         }
         guard announce else { return }
         let message = "Focus session ended. \(seconds / 60) minutes and \(seconds % 60) seconds."
-        if NSApp.isActive { say(message) } else { setReply(message); NSSound.beep() }
+        if NSApp.isActive { say(message) } else { setReply(message); if !quietMode { NSSound.beep() } }
     }
 
     private func focusLogs() -> [DeskPlan.FocusLog] {
@@ -2505,6 +2554,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             }
         case .ready: say("Hmm?")
         case .quickControls: showQuickControls()
+        case .quietMode(let enabled): setQuietMode(enabled)
+        case .scroll(let up, let inJeevan): scrollPage(up: up, inJeevan: inJeevan)
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
@@ -2574,9 +2625,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             stop("Microphone off · opening project")
             NSWorkspace.shared.open(url)
         case .openApp(let name):
-            guard let identifier = DeskCommand.appIDs[name],
-                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
-                say("That app isn’t on my built-in list or isn’t installed. You can add it through a Mac shortcut."); return
+            guard let url = AppNavigation.application(named: name) else {
+                say("I couldn’t find one installed app with that name. Try saying its full name."); return
             }
             stop("Microphone off · opening app")
             setReply("Opening " + name)
@@ -2607,7 +2657,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             timers.append(Timer.scheduledTimer(withTimeInterval: TimeInterval(seconds), repeats: false) { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.setReply("Timer finished.")
-                    if NSApp.isActive { self?.say("Timer finished.") } else { NSSound.beep() }
+                    if NSApp.isActive { self?.say("Timer finished.") } else if self?.quietMode == false { NSSound.beep() }
                 }
             })
             say(seconds % 60 == 0 ? "Timer set for \(seconds / 60) minutes." : "Timer set for \(seconds) seconds.")
@@ -2839,6 +2889,10 @@ enum DeskAssistantApp {
             precondition(VoiceIntent.reminder("Don't remind me tomorrow at 6 PM", now: reminderNow, zone: reminderZone) == nil)
             precondition(DeskCommand.parse("Save the reminder") == .saveReminder)
             precondition(DeskCommand.parse("Open quick controls") == .quickControls)
+            precondition(DeskCommand.parse("Turn on quiet mode") == .quietMode(true))
+            precondition(DeskCommand.parse("Speak again") == .quietMode(false))
+            precondition(DeskCommand.parse("Scroll down") == .scroll(up: false, inJeevan: false))
+            precondition(DeskCommand.parse("Scroll up in Jeevan") == .scroll(up: true, inJeevan: true))
             precondition(DeskCommand.parse("Plan my week") == .week)
             precondition(DeskCommand.parse("Hey bro, start my day") == .morning)
             precondition(DeskCommand.parse("Start hackathon mode") == .focus(true))

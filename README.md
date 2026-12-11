@@ -90,7 +90,9 @@ Run `install-voice-matching.command` from the Mac download. It requires Python 3
 
 ### Quick controls on Mac
 
-Press **Control–Option–Command–Space** while Jeevan is running, click **Quick controls**, or say **“Open quick controls”** after Jeevan starts listening. Choose what to open, or press Escape to dismiss it. The menu offers screen reading, event planning, the weekly schedule, and the work list.
+Press **Option–Space** while Jeevan is running, click **Quick controls**, or say **“Open quick controls”** after Jeevan starts listening. Choose what to open, or press Escape to dismiss it. The menu offers screen reading, event planning, the weekly schedule, and the work list.
+
+Choose **Turn on quiet mode** from Quick controls or say **“Quiet mode”** for on-screen replies. Say **“Speak again”** to restore spoken replies. For **“Scroll down”**, Jeevan sends one Page Down to the app you were using before you woke Jeevan. This needs macOS Accessibility access and a window that handles Page Down. Say **“Scroll down in Jeevan”** to scroll its reply instead. Say **“Open”** followed by the name of an app in Applications.
 
 ### Fit work before a fixed event
 

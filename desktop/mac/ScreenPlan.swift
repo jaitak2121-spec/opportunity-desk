@@ -29,7 +29,8 @@ final class ScreenPlanHotKey {
             }
         }
         guard InstallEventHandler(GetApplicationEventTarget(), callback, 1, &event, context, &handler) == noErr else { return nil }
-        guard RegisterEventHotKey(keyCode, UInt32(cmdKey | optionKey | controlKey),
+        let modifiers = quickControls ? optionKey : cmdKey | optionKey | controlKey
+        guard RegisterEventHotKey(keyCode, UInt32(modifiers),
                                   EventHotKeyID(signature: signature, id: keyCode), GetApplicationEventTarget(), 0, &hotKey) == noErr else {
             if let handler { RemoveEventHandler(handler) }
             handler = nil
@@ -40,6 +41,28 @@ final class ScreenPlanHotKey {
     deinit {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         if let handler { RemoveEventHandler(handler) }
+    }
+}
+
+enum AppNavigation {
+    static func pageKey(up: Bool, down: Bool) -> CGEvent? {
+        CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(up ? kVK_PageUp : kVK_PageDown), keyDown: down)
+    }
+
+    static func application(named name: String) -> URL? {
+        let workspace = NSWorkspace.shared
+        if let identifier = DeskCommand.appIDs[name], let url = workspace.urlForApplication(withBundleIdentifier: identifier) {
+            return url
+        }
+        let query = name.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?")))
+        guard !query.isEmpty else { return nil }
+        let directories = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                           FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+        let matches = directories.flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: directory),
+                                                         includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        }.filter { $0.pathExtension == "app" && $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(query) == .orderedSame }
+        return matches.count == 1 ? matches.first : nil
     }
 }
 

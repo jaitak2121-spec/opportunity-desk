@@ -6,7 +6,7 @@ enum DeskCommand: Equatable {
     case saveCalendarEvent, saveReminder, planBeforeEvent, quickControls
     case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
-    case playDhun(String), browserSearch(String)
+    case playDhun(String), browserSearch(String), quietMode(Bool), scroll(up: Bool, inJeevan: Bool)
 
     var availableToGuest: Bool {
         switch self {
@@ -122,6 +122,12 @@ enum DeskCommand: Equatable {
         case "save plan", "confirm plan", "प्लान सेव करो", "plan save karo": return .savePlan(share: false)
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
+        case "quiet mode", "turn on quiet mode", "mute replies", "stop speaking": return .quietMode(true)
+        case "exit quiet mode", "turn off quiet mode", "unmute replies", "speak again": return .quietMode(false)
+        case "scroll up", "page up", "scroll up in this app": return .scroll(up: true, inJeevan: false)
+        case "scroll down", "page down", "scroll down in this app": return .scroll(up: false, inJeevan: false)
+        case "scroll up in jeevan": return .scroll(up: true, inJeevan: true)
+        case "scroll down in jeevan": return .scroll(up: false, inJeevan: true)
         case "quick controls", "open quick controls", "show quick controls": return .quickControls
         case "plan before an event", "fit work before a meeting", "find time before a meeting": return .planBeforeEvent
         case "save the event", "add the event", "confirm event": return .saveCalendarEvent
