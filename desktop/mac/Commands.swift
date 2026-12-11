@@ -3,7 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
-    case saveCalendarEvent, saveReminder, planBeforeEvent
+    case saveCalendarEvent, saveReminder, planBeforeEvent, quickControls
     case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
     case playDhun(String), browserSearch(String)
@@ -122,6 +122,7 @@ enum DeskCommand: Equatable {
         case "save plan", "confirm plan", "प्लान सेव करो", "plan save karo": return .savePlan(share: false)
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
+        case "quick controls", "open quick controls", "show quick controls": return .quickControls
         case "plan before an event", "fit work before a meeting", "find time before a meeting": return .planBeforeEvent
         case "save the event", "add the event", "confirm event": return .saveCalendarEvent
         case "save the reminder", "save reminder", "confirm reminder": return .saveReminder

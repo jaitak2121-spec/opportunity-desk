@@ -7,9 +7,11 @@ final class ScreenPlanHotKey {
     private var handler: EventHandlerRef?
     private var hotKey: EventHotKeyRef?
     private let action: () -> Void
+    private let keyCode: UInt32
 
-    init?(action: @escaping () -> Void) {
+    init?(quickControls: Bool = false, action: @escaping () -> Void) {
         self.action = action
+        keyCode = UInt32(quickControls ? kVK_Space : kVK_ANSI_P)
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
         let signature: OSType = 0x4F44534B
@@ -18,14 +20,17 @@ final class ScreenPlanHotKey {
             var value = EventHotKeyID()
             let result = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                            nil, MemoryLayout<EventHotKeyID>.size, nil, &value)
-            guard result == noErr, value.signature == 0x4F44534B, value.id == 1 else { return OSStatus(eventNotHandledErr) }
+            guard result == noErr, value.signature == 0x4F44534B else { return OSStatus(eventNotHandledErr) }
             let hotKey = Unmanaged<ScreenPlanHotKey>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { hotKey.action() }
-            return noErr
+            return MainActor.assumeIsolated {
+                guard value.id == hotKey.keyCode else { return OSStatus(eventNotHandledErr) }
+                hotKey.action()
+                return noErr
+            }
         }
         guard InstallEventHandler(GetApplicationEventTarget(), callback, 1, &event, context, &handler) == noErr else { return nil }
-        guard RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(cmdKey | optionKey | controlKey),
-                                  EventHotKeyID(signature: signature, id: 1), GetApplicationEventTarget(), 0, &hotKey) == noErr else {
+        guard RegisterEventHotKey(keyCode, UInt32(cmdKey | optionKey | controlKey),
+                                  EventHotKeyID(signature: signature, id: keyCode), GetApplicationEventTarget(), 0, &hotKey) == noErr else {
             if let handler { RemoveEventHandler(handler) }
             handler = nil
             return nil

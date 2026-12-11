@@ -102,6 +102,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private var hackathonDeadlineEvidence: String?
     private var proposedHackathonPrep: (draft: VoiceIntent.CalendarDraft, expires: Date)?
     private var screenPlanHotKey: ScreenPlanHotKey?
+    private var quickControlsHotKey: ScreenPlanHotKey?
+    private var selectedQuickAction: QuickAction?
     private var capturingPlan = false
     private var voicePlanDraft: String?
     private var pendingCalendarEvent: VoiceIntent.CalendarDraft?
@@ -127,6 +129,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         buildWindow()
         showWindow()
         screenPlanHotKey = ScreenPlanHotKey { [weak self] in self?.captureScreenPlan() }
+        quickControlsHotKey = ScreenPlanHotKey(quickControls: true) { [weak self] in self?.showQuickControls() }
         checkForUpdate()
         if settings.bool(forKey: "privateSyncEnabled") { try? startPrivateSync() }
         flushFocusLogs()
@@ -428,7 +431,8 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         heard.maximumNumberOfLines = 3
         heard.isHidden = true
         let setup = NSButton(title: "Voice setup", target: self, action: #selector(showSetup))
-        let help = NSButton(title: "Commands", target: self, action: #selector(showHelp))
+        let help = NSButton(title: "Quick controls", target: self, action: #selector(showQuickControls))
+        help.toolTip = "Control–Option–Command–Space"
         for item in [setup, help] {
             item.isBordered = false
             item.attributedTitle = NSAttributedString(string: item.title, attributes: [
@@ -528,6 +532,65 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
 
     @objc private func toggleListening() {
         if active { stop("Microphone off") } else { startListening() }
+    }
+
+    private enum QuickAction: Int, CaseIterable {
+        case listen, readScreen, planBeforeEvent, week, workList, commands
+
+        var title: String {
+            switch self {
+            case .listen: return "Start listening"
+            case .readScreen: return "Read part of the screen"
+            case .planBeforeEvent: return "Plan before an event"
+            case .week: return "Show week schedule"
+            case .workList: return "Open work list"
+            case .commands: return "Show voice commands"
+            }
+        }
+    }
+
+    @objc private func showQuickControls() {
+        guard NSApp.modalWindow == nil, !requestingPermission, !scanningImage else { return }
+        stop("Microphone off")
+        wakeListener.disarm()
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { screenSourceApp = front }
+        NSApp.activate(ignoringOtherApps: true)
+        let menu = NSAlert()
+        menu.messageText = "What would you like to do?"
+        let buttons = QuickAction.allCases.map { action in
+            let button = NSButton(title: action.title, target: self, action: #selector(chooseQuickAction(_:)))
+            button.tag = action.rawValue
+            button.widthAnchor.constraint(equalToConstant: 230).isActive = true
+            return button
+        }
+        let choices = NSStackView(views: buttons)
+        choices.orientation = .vertical
+        choices.alignment = .centerX
+        choices.spacing = 6
+        choices.frame = NSRect(x: 0, y: 0, width: 250, height: 170)
+        menu.accessoryView = choices
+        menu.addButton(withTitle: "Close").keyEquivalent = "\u{1b}"
+        selectedQuickAction = nil
+        menu.runModal()
+        let action = selectedQuickAction
+        selectedQuickAction = nil
+        defer { scheduleWake() }
+        guard let action else { return }
+        showWindow()
+        switch action {
+        case .listen: startListening()
+        case .readScreen: captureScreenPlan()
+        case .planBeforeEvent: planBeforeEvent()
+        case .week: showWeekSchedule()
+        case .workList: openWorkList()
+        case .commands: showHelp()
+        }
+    }
+
+    @objc private func chooseQuickAction(_ sender: NSButton) {
+        selectedQuickAction = QuickAction(rawValue: sender.tag)
+        NSApp.stopModal()
     }
 
     @objc private func showHelp() {
@@ -2005,6 +2068,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             return
         }
         let command = DeskCommand.parse(words)
+        if command == .quickControls { showQuickControls(); return }
         if command == .readLinkedInPost { readLinkedInPost(); return }
         if command == .screenPlan || command == .linkedInSaved {
             if command == .linkedInSaved, words.localizedCaseInsensitiveContains("hackathon") {
@@ -2440,6 +2504,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
                 setReply(hindi ? "ठीक है, माइक बंद कर दिया।" : "Listening stopped.")
             }
         case .ready: say("Hmm?")
+        case .quickControls: showQuickControls()
         case .help: say("Try start my day, start focus, continue my portfolio, review my progress, or open Calendar.")
         case .time: say(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))
         case .date: say(DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .none))
@@ -2773,6 +2838,7 @@ enum DeskAssistantApp {
             precondition(VoiceIntent.reminder("Remind me today at 9 AM to practice", now: reminderNow, zone: reminderZone) == .reminderDetailsNeeded)
             precondition(VoiceIntent.reminder("Don't remind me tomorrow at 6 PM", now: reminderNow, zone: reminderZone) == nil)
             precondition(DeskCommand.parse("Save the reminder") == .saveReminder)
+            precondition(DeskCommand.parse("Open quick controls") == .quickControls)
             precondition(DeskCommand.parse("Plan my week") == .week)
             precondition(DeskCommand.parse("Hey bro, start my day") == .morning)
             precondition(DeskCommand.parse("Start hackathon mode") == .focus(true))
