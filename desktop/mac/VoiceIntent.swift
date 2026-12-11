@@ -32,6 +32,23 @@ enum VoiceIntent: Equatable {
         }
     }
 
+    static func workBeforeEvent(_ speech: String, now: Date = Date(),
+                                zone: TimeZone = .current) -> (title: String, minutes: Int, deadline: Date)? {
+        let text = DeskCommand.withoutGreeting(speech).trimmingCharacters(in: CharacterSet(charactersIn: "!?"))
+        let pattern = #"(?i)^(?:(?:can|could) you\s+)?find (?:me )?(?:time|([0-9]{1,3}) minutes?) to (.+?) before (.+)$"#
+        guard let match = try? NSRegularExpression(pattern: pattern).firstMatch(
+            in: text, range: NSRange(text.startIndex..., in: text)),
+            let titleRange = Range(match.range(at: 2), in: text),
+            let dateRange = Range(match.range(at: 3), in: text) else { return nil }
+        let minutes = Range(match.range(at: 1), in: text).flatMap { Int(text[$0]) } ?? 30
+        let title = String(text[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let time = String(text[dateRange])
+        guard (5...120).contains(minutes), !title.isEmpty, title.utf16.count <= 140,
+              let deadline = hackathonCutoff(time, spoken: true, now: now, localZone: zone),
+              deadline > now else { return nil }
+        return (title, minutes, deadline)
+    }
+
     static func reminder(_ speech: String, now: Date = Date(), zone: TimeZone = .current) -> Self? {
         let text = DeskCommand.withoutGreeting(speech)
         let prefix = #"(?i)^remind me\b[\s,:-]*"#

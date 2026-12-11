@@ -209,18 +209,22 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier { screenSourceApp = front }
         armWakeWork?.cancel()
         wakeListener.disarm()
+        let activation = UUID()
+        pendingWake = activation
         showWindow()
+        guard pendingWake == activation else { return }
         if NSApp.isActive {
+            pendingWake = nil
             startListening(wakeResponse: true)
-        } else {
-            let activation = UUID()
-            pendingWake = activation
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                guard let self, self.pendingWake == activation else { return }
-                self.pendingWake = nil
-                self.setReply("Bring G One to the front, then say “Jeevan” again or click Start listening.")
-                self.scheduleWake()
-            }
+            return
+        }
+        setPhase(.waking, "Wake phrase detected · opening Jeevan")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.pendingWake == activation else { return }
+            self.pendingWake = nil
+            self.setPhase(.standby, "Wake phrase detected · Jeevan couldn’t come to the front")
+            self.setReply("Bring Jeevan to the front or click Start listening.")
+            self.scheduleWake()
         }
     }
 
@@ -340,6 +344,9 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let pastePost = NSButton(title: "Paste a post", target: self, action: #selector(pasteHackathonPost))
         pastePost.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
         pastePost.imagePosition = .imageLeading
+        let beforeEvent = NSButton(title: "Plan before an event", target: self, action: #selector(planBeforeEvent))
+        beforeEvent.image = NSImage(systemSymbolName: "calendar.badge.clock", accessibilityDescription: nil)
+        beforeEvent.imagePosition = .imageLeading
         let workload = NSButton(title: "Workload manager", target: self, action: #selector(showWorkload))
         workload.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: nil)
         workload.imagePosition = .imageLeading
@@ -350,7 +357,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         let attach = NSButton(title: "Connect phone", target: self, action: #selector(attachPlan))
         attach.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
         attach.imagePosition = .imageLeading
-        for item in [plan, week, progress, work, notes, workload, capture, pastePost, scan, attach] {
+        for item in [plan, week, beforeEvent, progress, work, notes, workload, capture, pastePost, scan, attach] {
             item.isBordered = false
             item.contentTintColor = railTint
             item.alignment = .left
@@ -359,7 +366,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             ])
             item.heightAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
         }
-        let rail = NSStackView(views: [symbol, title, listen, workload, plan, week, notes, work, progress, capture, pastePost, scan, attach])
+        let rail = NSStackView(views: [symbol, title, listen, workload, plan, beforeEvent, week, notes, work, progress, capture, pastePost, scan, attach])
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 12
@@ -369,6 +376,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         rail.setCustomSpacing(4, after: capture)
         rail.setCustomSpacing(4, after: pastePost)
         rail.setCustomSpacing(4, after: plan)
+        rail.setCustomSpacing(4, after: beforeEvent)
         rail.setCustomSpacing(4, after: week)
         rail.setCustomSpacing(4, after: progress)
         rail.setCustomSpacing(4, after: work)
@@ -1135,6 +1143,109 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         if share { shareMacPlan(next, aloud: true) } else { say("Plan saved to your Mac work list.") }
     }
 
+    @objc private func planBeforeEvent() {
+        stop("Microphone off")
+        let form = NSAlert()
+        form.messageText = "Plan before an event"
+        form.informativeText = "Enter a fixed time and the work you want to finish before it."
+        let cutoff = NSDatePicker()
+        cutoff.datePickerElements = [.yearMonthDay, .hourMinute]
+        cutoff.dateValue = Date().addingTimeInterval(3600)
+        cutoff.setAccessibilityLabel("Event start")
+        let title = NSTextField(string: "")
+        title.placeholderString = "e.g. Study"
+        title.setAccessibilityLabel("Task")
+        let length = NSPopUpButton()
+        length.addItems(withTitles: ["15 minutes", "30 minutes", "45 minutes", "60 minutes", "90 minutes", "120 minutes"])
+        length.selectItem(at: 1)
+        length.setAccessibilityLabel("Study or work duration")
+        let fields = NSStackView(views: [NSTextField(labelWithString: "Fixed event starts"), cutoff,
+            NSTextField(labelWithString: "Task to do beforehand"), title,
+            NSTextField(labelWithString: "Time needed"), length])
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 5
+        title.widthAnchor.constraint(equalToConstant: 290).isActive = true
+        fields.frame = NSRect(x: 0, y: 0, width: 300, height: 155)
+        form.accessoryView = fields
+        form.window.initialFirstResponder = title
+        form.addButton(withTitle: "Find time")
+        form.addButton(withTitle: "Cancel")
+        while form.runModal() == .alertFirstButtonReturn {
+            let task = title.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let deadline = cutoff.dateValue
+            guard !task.isEmpty, task.utf16.count <= 140, deadline > Date() else {
+                form.informativeText = "Enter a task of up to 140 characters and a future event time."
+                continue
+            }
+            let minutes = [15, 30, 45, 60, 90, 120][length.indexOfSelectedItem]
+            suggestBeforeEvent(task, minutes: minutes, deadline: deadline)
+            return
+        }
+    }
+
+    private func suggestBeforeEvent(_ title: String, minutes: Int, deadline: Date) {
+        let spoken = active
+        let requestID = UUID()
+        calendarRequest = requestID
+        requestingPermission = true
+        setPhase(.thinking, "Checking Calendar for a free block")
+        Task {
+            let allowed: Bool
+            if hasReadableCalendar { allowed = true }
+            else if #available(macOS 14, *) { allowed = (try? await events.requestFullAccessToEvents()) == true }
+            else { allowed = (try? await events.requestAccess(to: .event)) == true }
+            guard calendarRequest == requestID else { return }
+            calendarRequest = nil
+            requestingPermission = false
+            defer { scheduleWake() }
+            setPhase(.standby, "Schedule check complete")
+            let respond = spoken ? say : setReply
+            guard allowed else {
+                respond("Jeevan needs Calendar access to check for conflicts. Allow access in System Settings to find time before the event.")
+                return
+            }
+            let now = Date()
+            let calendar = Calendar.current
+            let day = calendar.startOfDay(for: deadline)
+            let start = max(now, day)
+            guard deadline > start else {
+                respond("That event time has passed. Choose a future time.")
+                return
+            }
+            let predicate = events.predicateForEvents(withStart: start, end: deadline, calendars: nil)
+            var busy = events.events(matching: predicate).filter {
+                $0.status != .canceled && $0.availability != .free && $0.endDate > $0.startDate
+                    && !($0.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } ?? false)
+            }.map { DateInterval(start: $0.startDate, end: $0.endDate) }
+            busy += sharedPlan()?.openFocus.compactMap(\.interval) ?? []
+            guard let slot = DeskCommand.focusStart(now: now, day: day, busy: busy, calendar: calendar,
+                                                    minutes: minutes, before: deadline) else {
+                respond("I couldn’t find \(minutes) free minutes on the event day before it starts. Try a shorter block.")
+                return
+            }
+            let end = slot.addingTimeInterval(TimeInterval(minutes * 60))
+            let date = DateFormatter.localizedString(from: slot, dateStyle: .medium, timeStyle: .short)
+            let endTime = DateFormatter.localizedString(from: end, dateStyle: .none, timeStyle: .short)
+            let message = "\(title) fits on \(date)–\(endTime), before your event."
+            if spoken {
+                pendingCalendarEvent = .init(title: title, start: slot, minutes: minutes)
+                say(message + " Say save the event to add your work block, or cancel.")
+                return
+            }
+            setReply(message)
+            guard NSApp.isActive, window?.isVisible == true else { return }
+            let review = NSAlert()
+            review.messageText = "Review your work block"
+            review.informativeText = message
+            review.addButton(withTitle: "Add work block to Calendar")
+            review.addButton(withTitle: "Close")
+            guard review.runModal() == .alertFirstButtonReturn else { return }
+            pendingCalendarEvent = .init(title: title, start: slot, minutes: minutes)
+            saveCalendarEvent()
+        }
+    }
+
     private func showSchedule(week: Bool, morning: Bool = false, listEvents: Bool = false, hindi: Bool = false) {
         guard !requestingPermission else { return }
         setReply("Checking Calendar…")
@@ -1868,6 +1979,11 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
     private func runTurn(_ words: String) {
         setHeard(words)
         setPhase(.thinking, "Processing your request")
+        if pendingCalendarEvent == nil, voicePlanDraft == nil, !capturingPlan,
+           let request = VoiceIntent.workBeforeEvent(words) {
+            suggestBeforeEvent(request.title, minutes: request.minutes, deadline: request.deadline)
+            return
+        }
         if let question = GeminiAdvice.question(in: words) { askGemini(question); return }
         if pendingCalendarEvent == nil, voicePlanDraft == nil, !capturingPlan,
            let reminder = VoiceIntent.reminder(words) {
@@ -1887,7 +2003,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
             handle(command)
             return
         }
-        if hasHackathonContext, command == .cancel {
+        if pendingCalendarEvent == nil, hasHackathonContext, command == .cancel {
             hackathonContextUntil = nil
             hackathonName = nil
             hackathonDeadlineEvidence = nil
@@ -2319,6 +2435,7 @@ final class DeskAssistant: NSObject, NSApplicationDelegate, NSWindowDelegate, AV
         case .morning: showSchedule(week: false, morning: true)
         case .today: showSchedule(week: false, hindi: hindi)
         case .week: showSchedule(week: true, hindi: hindi)
+        case .planBeforeEvent: planBeforeEvent()
         case .sharedPlan: readSharedPlan(progress: false)
         case .progress: readSharedPlan(progress: true)
         case .workload:
@@ -2634,6 +2751,9 @@ enum DeskAssistantApp {
             let reminderZone = TimeZone(identifier: "Asia/Kolkata")!
             let reminderNow = ISO8601DateFormatter().date(from: "2026-12-07T12:00:00+05:30")!
             let reminderTime = ISO8601DateFormatter().date(from: "2026-12-08T18:00:00+05:30")!
+            let study = VoiceIntent.workBeforeEvent("Find me 45 minutes to study before 6 PM tomorrow",
+                                                   now: reminderNow, zone: reminderZone)
+            precondition(study?.title == "study" && study?.minutes == 45 && study?.deadline == reminderTime)
             let expectedReminder = VoiceIntent.calendarEvent(.init(title: "practice my demo", start: reminderTime,
                 minutes: 1, isReminder: true))
             precondition(VoiceIntent.reminder("Remind me to practice my demo tomorrow at 6 p.m.", now: reminderNow, zone: reminderZone) == expectedReminder)
@@ -2655,6 +2775,11 @@ enum DeskAssistantApp {
             let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 9))!
             let end = start.addingTimeInterval(30 * 60)
             let busy = [DateInterval(start: start, end: end)]
+            let event = start.addingTimeInterval(75 * 60)
+            precondition(DeskCommand.focusStart(now: start, day: start, busy: busy, calendar: calendar,
+                                                minutes: 45, before: event) == end)
+            precondition(DeskCommand.focusStart(now: start, day: start, busy: busy, calendar: calendar,
+                                                minutes: 60, before: event) == nil)
             precondition(DeskCommand.focusStart(now: start, day: start, busy: busy, calendar: calendar) == end)
             precondition(DeskCommand.focusStart(now: start.addingTimeInterval(12 * 3600), day: start, busy: [], calendar: calendar) == nil)
             var utc = Calendar(identifier: .gregorian)

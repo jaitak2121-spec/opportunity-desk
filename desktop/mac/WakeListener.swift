@@ -58,7 +58,8 @@ final class WakeListener {
         guard armed else { return }
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            onStatus("Wake phrase needs microphone and speech permissions")
+            disarm()
+            onStatus("Wake phrase needs microphone and speech permissions · use Start listening to check")
             return
         }
         guard let recognizer = ["en-IN", "en-US"].compactMap({ SFSpeechRecognizer(locale: Locale(identifier: $0)) })

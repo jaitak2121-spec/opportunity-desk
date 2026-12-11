@@ -88,6 +88,10 @@ Say **“Plan my day”** or click **Start my day** in the Mac assistant to summ
 
 Run `install-voice-matching.command` from the Mac download. It requires Python 3.9–3.14 and downloads the local model and its runtime. Then choose **Voice setup → Owner voice → Enroll voice**, authenticate, and say three full sentences. With enrollment active, spoken commands are checked on the Mac and require an on-device speech language. The app stores the three voice embeddings locally. Audio is processed in memory. Voice matching can make mistakes and can be fooled by recordings. Shortcuts still require device authentication. You can remove the profile from **Owner voice** after authenticating. [Sherpa-ONNX speaker identification](https://k2-fsa.github.io/sherpa/onnx/speaker-identification/) · [CAM++ model source](https://github.com/modelscope/3D-Speaker)
 
+### Fit work before a fixed event
+
+On Mac, click **Plan before an event**, enter when the meeting starts, and choose how long you want to study or work. Jeevan checks Calendar and your tracked focus blocks for a free slot on the same day. You can also say **“Find me 45 minutes to study before 6 PM tomorrow.”** Review the suggestion before adding the work block to Calendar.
+
 ### Set up “Hey G One”
 
 Enable **Listen for Jeevan while the app is open** in G One’s **Voice setup** and save. Say **“Jeevan”** to wake the app from Standby, even with another app in front. **“Go to sleep”** and **“Goodbye”** end the current conversation and return it to Standby. Close or hide G One, or turn the setting off, to stop the wake listener.

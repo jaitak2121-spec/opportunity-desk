@@ -3,7 +3,7 @@ import Foundation
 enum DeskCommand: Equatable {
     case stop, help, time, date, morning, today, week, sharedPlan, progress, notes, workload, nextTask, dictatePlan, screenPlan, voiceControl, confirmShortcut, cancel
     case savePlan(share: Bool), reviewPlan, ready
-    case saveCalendarEvent, saveReminder
+    case saveCalendarEvent, saveReminder, planBeforeEvent
     case linkedInSaved, readLinkedInPost
     case bookHackathonPrep
     case playDhun(String), browserSearch(String)
@@ -122,6 +122,7 @@ enum DeskCommand: Equatable {
         case "save plan", "confirm plan", "प्लान सेव करो", "plan save karo": return .savePlan(share: false)
         case "save and share plan", "save and share", "प्लान शेयर करो", "plan share karo": return .savePlan(share: true)
         case "review plan", "show plan draft": return .reviewPlan
+        case "plan before an event", "fit work before a meeting", "find time before a meeting": return .planBeforeEvent
         case "save the event", "add the event", "confirm event": return .saveCalendarEvent
         case "save the reminder", "save reminder", "confirm reminder": return .saveReminder
         case "book the prep slot", "book that prep slot", "reserve the prep slot", "put that prep on my calendar": return .bookHackathonPrep
@@ -249,12 +250,16 @@ enum DeskCommand: Equatable {
             && (url.path.isEmpty || url.path == "/") && url.query == nil && url.fragment == nil && url.user == nil
     }
 
-    static func focusStart(now: Date, day: Date, busy: [DateInterval], calendar: Calendar) -> Date? {
+    static func focusStart(now: Date, day: Date, busy: [DateInterval], calendar: Calendar,
+                           minutes: Int = 30, before: Date? = nil) -> Date? {
+        guard (5...720).contains(minutes) else { return nil }
         guard let open = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day),
               let close = calendar.date(bySettingHour: 21, minute: 0, second: 0, of: day) else { return nil }
+        let duration = TimeInterval(minutes * 60)
+        let cutoff = min(close, before ?? close)
         var start = open
-        while start.addingTimeInterval(30 * 60) <= close {
-            let end = start.addingTimeInterval(30 * 60)
+        while start.addingTimeInterval(duration) <= cutoff {
+            let end = start.addingTimeInterval(duration)
             if start >= now && !busy.contains(where: { $0.start < end && $0.end > start }) { return start }
             start = start.addingTimeInterval(15 * 60)
         }
